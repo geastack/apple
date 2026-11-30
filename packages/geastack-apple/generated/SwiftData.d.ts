@@ -10,7 +10,9 @@ export declare function saveModelContext(context: ModelContext): void
 export declare function fetchModelsJSON(context: ModelContext, descriptorJSON: string): string
 
 export declare class ModelContainer {
+  private readonly __geaNativeObject: never
 }
 
 export declare class ModelContext {
+  private readonly __geaNativeObject: never
 }

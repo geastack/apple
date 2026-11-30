@@ -24,12 +24,11 @@ fi
 GEA_HOST_DIR="${GEA_HOST_DIR:-$GEA_CORE/../host}"
 GEA_ENGINE_DIR="${GEA_ENGINE_DIR:-$GEA_CORE/../engine}"
 GEA_ELEMENTS_DIR="${GEA_ELEMENTS_DIR:-$GEA_CORE/../elements}"
-GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
-export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR GEA_GEAOS_PACKAGE_DIR
+export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
 
 # Include roots come from the framework's own manifest rather than being spelled
-# out here: the split scattered what was one tree across core, host, engine,
-# elements and geaos, and the manifest is the only authority on where each part
+# out here: the split scattered what was one tree across core, host, engine
+# and elements, and the manifest is the only authority on where each part
 # landed.
 # shellcheck source=/dev/null
 source "$GEA_CORE/gea_sources.sh"

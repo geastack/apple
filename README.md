@@ -16,7 +16,7 @@ JSX/SwiftUI helpers.
 | `packages/geatsc-plugin-apple-native` | `geatsc` plugin metadata for Apple-native bindings. |
 | `packages/vite-plugin-apple-native` | Vite plugin that lowers JSX written against UIKit/AppKit view tags into native view construction, for apps that render through Apple views. |
 | `packages/geastack-apple/targets/ios` | UIKit target template (iOS and tvOS), Xcode project generator, simulator/device build script, and iOS tests. |
-| `packages/geastack-apple/targets/macos` | Cocoa/AppKit target template, generated resident-app registry, and macOS build script. |
+| `packages/geastack-apple/targets/macos` | Cocoa/AppKit target template and macOS build script. |
 
 ## Quick Start
 

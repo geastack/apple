@@ -58,12 +58,11 @@ fi
 GEA_HOST_DIR="${GEA_HOST_DIR:-$GEA_CORE/../host}"
 GEA_ENGINE_DIR="${GEA_ENGINE_DIR:-$GEA_CORE/../engine}"
 GEA_ELEMENTS_DIR="${GEA_ELEMENTS_DIR:-$GEA_CORE/../elements}"
-GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
 # The source manifest reads these from the ENVIRONMENT: gea_sources.sh is a
 # front end for gea_sources.mjs, which runs as a child process. A plain shell
 # variable never reaches it and it reports "<name> unset" while the include
 # roots come back empty.
-export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR GEA_GEAOS_PACKAGE_DIR
+export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
 # This script IS @geastack/apple, so the generator must bind against this
 # working copy rather than whatever installed copy it would resolve from the app.
 export GEA_APPLE_ROOT="$ROOT_DIR"
@@ -85,6 +84,19 @@ source "$GEA_CORE/gea_sources.sh"
 export GEA_FW_CXX_SOURCES="$(gea_fw_cxx_sources | grep -vE "/(runtime|services/[a-z_]+)\.cpp\$")"
 export GEA_FW_C_SOURCES="$(gea_fw_c_sources)"
 export GEA_FW_INCLUDE_DIRS="$(gea_fw_include_flags | sed "s/^-I//")"
+# A single app never compiles, includes or links GeaOS. GEA_GEAOS=1 requests a
+# GeaOS build: generate-xcode-project.mjs then adds these sources and include
+# roots, GEA_GEAOS=1 and the iOS GeaOS app host (main/ios_app_platform.mm).
+GEA_GEAOS_CXX_SOURCES=""
+GEA_GEAOS_INCLUDE_DIRS=""
+if [[ "${GEA_GEAOS:-0}" == "1" ]]; then
+  GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
+  [[ -f "$GEA_GEAOS_PACKAGE_DIR/geaos.h" ]] || { echo "GEA_GEAOS=1 but no @geastack/geaos at $GEA_GEAOS_PACKAGE_DIR (set GEA_GEAOS_PACKAGE_DIR)" >&2; exit 1; }
+  export GEA_GEAOS_PACKAGE_DIR
+  GEA_GEAOS_CXX_SOURCES="$(gea_geaos_cxx_sources)"
+  GEA_GEAOS_INCLUDE_DIRS="$(gea_geaos_include_flags | sed "s/^-I//")"
+fi
+export GEA_GEAOS_CXX_SOURCES GEA_GEAOS_INCLUDE_DIRS
 APP_ID="${1:-bouncing-balls-jsx}"
 DESTINATION="${2:-simulator}"
 export GEA_APPLE_UIKIT_PLATFORM="${3:-ios}"

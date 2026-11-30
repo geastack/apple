@@ -111,6 +111,7 @@ export declare class NSLayoutGuide extends NSObject {
 }
 
 export declare class ObjCTarget {
+  private readonly __geaNativeObject: never
   static create(callback: () => void): NSObject
 }
 

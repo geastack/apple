@@ -2653,6 +2653,13 @@ function declarationForFramework(framework: AppleFrameworkDefinition): string {
   for (const cls of framework.classes ?? []) {
     const base = cls.extends ? ` extends ${shortTypeName(cls.extends)}` : ''
     lines.push(`export declare class ${cls.name}${base} {`)
+    // A root class states a private brand, which every subclass inherits. A
+    // class with no instance members is structurally `{}`: every object type,
+    // a `Record<string, T>` included, is assignable to it, so geatsc's
+    // host-mutation census read any dictionary the program writes with
+    // `Object.assign` as a possible native object and revoked every intrinsic
+    // prototype proof in the program. The brand makes these classes nominal.
+    if (!cls.extends) lines.push('  private readonly __geaNativeObject: never')
     for (const constructor of cls.constructors ?? []) {
       lines.push(`  constructor(${parametersSignature(constructor.parameters ?? [], framework.name)})`)
     }

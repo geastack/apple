@@ -80,7 +80,7 @@ const freshnessBlock = generationFunction.slice(freshnessStart, generationDecisi
 assert.doesNotMatch(
   freshnessBlock,
   /node .*finalize-apple-native-output/,
-  'resident no-op validation must not spawn one Node finalizer per app',
+  'no-op validation must not spawn a Node finalizer',
 )
 assert.match(freshnessBlock, /apple_native_cached_output_is_current/, 'no-op validation should use the cheap read-only check')
 
