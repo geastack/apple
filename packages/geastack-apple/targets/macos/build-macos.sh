@@ -167,15 +167,23 @@ GEA_PLUGIN="${GEA_PLUGIN:-$(resolve_gea_package @geastack/geatsc-plugin-gea)}"
 GEA_HOST_DIR="${GEA_HOST_DIR:-$GEA_CORE/../host}"
 GEA_ENGINE_DIR="${GEA_ENGINE_DIR:-$GEA_CORE/../engine}"
 GEA_ELEMENTS_DIR="${GEA_ELEMENTS_DIR:-$GEA_CORE/../elements}"
-GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
 GEA_ENGINE="$GEA_ENGINE_DIR"
-GEA_GEAOS="$GEA_GEAOS_PACKAGE_DIR"
 # The source manifest reads these from the ENVIRONMENT: gea_sources.sh is now a
 # front end for gea_sources.mjs, which CMake has to read on Windows where there
 # is no bash, so it runs as a child process. A plain shell variable never
 # reaches it, and the include roots come back empty -- every framework header
 # (app.h, display.h, pixel.h) then goes missing at the first compile.
-export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR GEA_GEAOS_PACKAGE_DIR
+export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
+# A single app never compiles, includes or links GeaOS. GEA_GEAOS=1 requests a
+# GeaOS build instead: it adds the manifest's geaos sources and include root,
+# -DGEA_GEAOS=1 and the macOS GeaOS app host (main/macos_app_platform.mm).
+GEAOS_BUILD=0
+if [[ "${GEA_GEAOS:-0}" == "1" ]]; then
+  GEAOS_BUILD=1
+  GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
+  [[ -f "$GEA_GEAOS_PACKAGE_DIR/geaos.h" ]] || { echo "GEA_GEAOS=1 but no @geastack/geaos at $GEA_GEAOS_PACKAGE_DIR (set GEA_GEAOS_PACKAGE_DIR)" >&2; exit 1; }
+  export GEA_GEAOS_PACKAGE_DIR
+fi
 # Shared component CSS (and the @font-face files it references). This was one
 # `lib/gea-embedded/components` tree before the split; each package that ships
 # components now carries its own, so both have to be named or the bundle
@@ -385,7 +393,7 @@ resolve_app_meta() {
 
 # Resolve an app's source directory from package.json `gea` metadata. By the
 # time later bundle/resource stages call this, generate_app has populated the
-# parent-shell cache for every resident.
+# parent-shell cache for the app.
 resolve_app_dir() {
   local id="$1"
   local root _entry _runtime _name
@@ -412,7 +420,7 @@ fi
 timing_mark bootstrap
 
 # Cheap read-only equivalent of the post-generation finalizer for no-op cache
-# validation. Avoiding a Node process per resident saves meaningful traversal
+# validation. Avoiding a Node process per build saves meaningful traversal
 # time while preserving the same ownership invariants.
 apple_native_cached_output_is_current() {
   local outDir="$1"
@@ -526,12 +534,10 @@ process.stdout.write(hash.digest('hex'))
 NODE
 }
 
-# Run the JSX → C++ pipeline for one app, optionally with a unique entry-
-# symbol prefix (resident-app build).
+# Run the JSX → C++ pipeline for the app.
 generate_app() {
   local id="$1"
   local outDir="$2"
-  local prefix="$3"  # empty = no prefix (single-app mode, top-level)
   local appMeta appRoot _appName
   local appDir=""
   local entry="index.tsx"
@@ -547,14 +553,6 @@ generate_app() {
     return 1
   fi
   local extraArgs=()
-  if [[ -n "$prefix" ]]; then
-    extraArgs=(
-      --entry-symbol "${prefix}_top_level"
-      --cpp-prelude-symbol "${prefix}_register_styles"
-      --font-symbol-prefix "$prefix"
-      --isolate-symbols
-    )
-  fi
   local buildConfig="$outDir/gea-build-config.json"
   mkdir -p "$outDir"
   local debugConfigArgs=()
@@ -764,45 +762,12 @@ refresh_geatsc_runtime_assets() {
   done
 }
 
-# Decide whether to bundle resident apps. The launcher is special: it can
-# `Apps.launch('foo')` which needs an in-process app swap. For every other
-# id we build standalone.
-RESIDENT_IDS=()
-if [[ "$APP_ID" == "app-launcher" ]]; then
-  # Apps explicitly disabled for the macOS resident bundle. Currently
-  # `dialer` uses WebRTC integration patterns (heavy template SFINAE) that
-  # ESP-IDF's GCC accepts but Apple clang rejects — until the codegen is
-  # adjusted, the dialer tile builds standalone (build-macos.sh dialer)
-  # but is not embedded into app-launcher.app.
-  MACOS_EXCLUDE_REGEX='^(dialer)$'
-  RESIDENT_IDS=( $(node "$GEA_CLI" apps list --target geaos) )
-  ORDERED_RESIDENT_IDS=(app-launcher)
-  for id in "${RESIDENT_IDS[@]}"; do
-    [[ "$id" == "app-launcher" ]] && continue
-    ORDERED_RESIDENT_IDS+=("$id")
-  done
-  RESIDENT_IDS=("${ORDERED_RESIDENT_IDS[@]}")
-  FILTERED=()
-  for id in "${RESIDENT_IDS[@]}"; do
-    if [[ "$id" =~ $MACOS_EXCLUDE_REGEX ]]; then
-      echo "Excluding '$id' from app-launcher resident bundle (macOS toolchain quirks)" >&2
-      continue
-    fi
-    FILTERED+=("$id")
-  done
-  RESIDENT_IDS=("${FILTERED[@]}")
-fi
-
-# Generate per-app C++ (single-app mode → directly to GENERATED_DIR;
-# multi-app mode → each app under GENERATED_DIR/residents/<id>/).
+# Generate the app's C++ directly into GENERATED_DIR. One build is one app:
+# GeaOS is a separate product with its own build, and apps for it are compiled
+# separately, so nothing here bundles other apps into this binary.
 GENERATED_GEATSC_SOURCES=()
 GENERATED_FONT_CPP=""
 GENERATED_ASSETS_CPP=""
-RESIDENT_GEATSC_SOURCES=()
-RESIDENT_FONT_CPPS=()
-RESIDENT_ASSET_CPPS=()
-RESIDENT_ENTRY_CPPS=()
-RESIDENT_REGISTRY_CPP=""
 
 read_geatsc_sources() {
   local outDir="$1"
@@ -813,45 +778,15 @@ read_geatsc_sources() {
   done < "$sourceList"
 }
 
-if [[ ${#RESIDENT_IDS[@]} -eq 0 ]]; then
-  if ! generate_app "$APP_ID" "$GENERATED_DIR" ""; then
-    if [[ -n "$APP_META" ]]; then
-      exit 1
-    fi
+if ! generate_app "$APP_ID" "$GENERATED_DIR"; then
+  if [[ -n "$APP_META" ]]; then
+    exit 1
   fi
-  refresh_geatsc_runtime_assets "$GENERATED_DIR"
-  while IFS= read -r src; do GENERATED_GEATSC_SOURCES+=("$src"); done < <(read_geatsc_sources "$GENERATED_DIR")
-  GENERATED_FONT_CPP="$GENERATED_DIR/gea_embedded_font_generated.cpp"
-  GENERATED_ASSETS_CPP="$GENERATED_DIR/gea_embedded_assets_generated.cpp"
-else
-  # Track which residents successfully generated — apps without an
-  # index.tsx (or otherwise skipped) shouldn't show up in the registry,
-  # otherwise the launcher would reference symbols that nobody defines.
-  ACTUAL_RESIDENTS=()
-  for id in "${RESIDENT_IDS[@]}"; do
-    safe="${id//[^A-Za-z0-9_]/_}"
-    prefix="gea_resident_${safe}"
-    rDir="$GENERATED_DIR/residents/$id"
-    mkdir -p "$rDir"
-    if ! generate_app "$id" "$rDir" "$prefix"; then continue; fi
-    refresh_geatsc_runtime_assets "$rDir"
-    while IFS= read -r src; do RESIDENT_GEATSC_SOURCES+=("$src"); done < <(read_geatsc_sources "$rDir")
-    if [[ -f "$rDir/gea_embedded_font_generated.cpp" ]]; then
-      RESIDENT_FONT_CPPS+=("$rDir/gea_embedded_font_generated.cpp")
-    fi
-    if [[ -f "$rDir/gea_embedded_assets_generated.cpp" ]]; then
-      RESIDENT_ASSET_CPPS+=("$rDir/gea_embedded_assets_generated.cpp")
-    fi
-    entryCpp="$rDir/entry.cpp"
-    node "$ROOT_DIR/targets/macos/generate-resident-entry.mjs" "$prefix" "$entryCpp"
-    RESIDENT_ENTRY_CPPS+=("$entryCpp")
-    ACTUAL_RESIDENTS+=("$id")
-  done
-  RESIDENT_IDS=("${ACTUAL_RESIDENTS[@]}")
-  RESIDENT_REGISTRY_CPP="$GENERATED_DIR/resident_registry.cpp"
-  node "$ROOT_DIR/targets/macos/generate-resident-registry.mjs" \
-    "$RESIDENT_REGISTRY_CPP" "$APP_ID" "${RESIDENT_IDS[@]}"
 fi
+refresh_geatsc_runtime_assets "$GENERATED_DIR"
+while IFS= read -r src; do GENERATED_GEATSC_SOURCES+=("$src"); done < <(read_geatsc_sources "$GENERATED_DIR")
+GENERATED_FONT_CPP="$GENERATED_DIR/gea_embedded_font_generated.cpp"
+GENERATED_ASSETS_CPP="$GENERATED_DIR/gea_embedded_assets_generated.cpp"
 timing_mark generation
 
 # Apple-native detection. geatsc emits gea/apple/*.mm (handle-table bridge +
@@ -886,12 +821,12 @@ INCLUDES=(
 )
 # Framework include roots from the shared manifest (gea_sources.sh).
 while IFS= read -r __inc; do INCLUDES+=("$__inc"); done < <(gea_fw_include_flags)
-SINGLE_APP_DIR=""
-if [[ ${#RESIDENT_IDS[@]} -eq 0 ]]; then
-  SINGLE_APP_DIR="$(resolve_app_dir "$APP_ID")"
-  if [[ -n "$SINGLE_APP_DIR" ]]; then
-    INCLUDES+=(-I"$SINGLE_APP_DIR" -I"$SINGLE_APP_DIR/native")
-  fi
+if [[ "$GEAOS_BUILD" == "1" ]]; then
+  while IFS= read -r __inc; do INCLUDES+=("$__inc"); done < <(gea_geaos_include_flags)
+fi
+SINGLE_APP_DIR="$(resolve_app_dir "$APP_ID")"
+if [[ -n "$SINGLE_APP_DIR" ]]; then
+  INCLUDES+=(-I"$SINGLE_APP_DIR" -I"$SINGLE_APP_DIR/native")
 fi
 
 CXX_DEFINES=(
@@ -1015,12 +950,11 @@ if [[ "$THERMALRIGHT_DISPLAY_TARGET" == "1" ]]; then
     -DGEA_EMBEDDED_DISPLAY_NATIVE_HEIGHT="$THERMALRIGHT_HEIGHT"
   )
 fi
-if [[ "$THERMALRIGHT_DISPLAY_TARGET" == "1" && ( -f "$GENERATED_FONT_CPP" || ${#RESIDENT_FONT_CPPS[@]} -gt 0 ) ]]; then
+if [[ "$THERMALRIGHT_DISPLAY_TARGET" == "1" && -f "$GENERATED_FONT_CPP" ]]; then
   CXX_DEFINES+=(-DGEA_EMBEDDED_HAS_GENERATED_FONTS=1)
 fi
 
 C_SOURCES=(
-  "$ROOT_DIR/targets/macos/main/macos_apps.c"
 )
 # Framework C sources (AnimatedGIF) from the shared manifest.
 while IFS= read -r __csrc; do C_SOURCES+=("$__csrc"); done < <(gea_fw_c_sources)
@@ -1029,76 +963,62 @@ CXX_SOURCES=(
   "$ROOT_DIR/targets/macos/main/macos_memory.cpp"
   "$ROOT_DIR/targets/macos/main/macos_sensors.cpp"
 )
-# Framework C++ sources (engine/host/elements/geaos) from the shared manifest.
+# Framework C++ sources (engine/host/elements) from the shared manifest.
 # Apple (AppKit-native) lacks camera/power, uses its own run loop, and has no
-# resident-app/OTA/diagnostics services — exclude those framework sources (their
+# OTA/diagnostics services — exclude those framework sources (their
 # gea::platform::* / service impls are esp32/web-only) so the curated set links.
 while IFS= read -r __cxxsrc; do CXX_SOURCES+=("$__cxxsrc"); done < <(gea_fw_cxx_sources | grep -vE "/(host/camera|runtime|services/[a-z_]+)\.cpp$")
 
-GENERATED_OBJCXX_SOURCES=()
-if [[ ${#RESIDENT_IDS[@]} -eq 0 ]]; then
-  # Single-app mode: gea_app_entry.cpp provides Application::init/frame,
-  # which calls the one __gea_top_level emitted by geatsc. In apple-native mode
-  # that __gea_top_level builds the AppKit object graph and calls installRootView.
-  CXX_SOURCES+=("$GEA_CORE/gea_app_entry.cpp")
-  [[ -f "$GEA_GEAOS/resident_apps.cpp" ]] && CXX_SOURCES+=("$GEA_GEAOS/resident_apps.cpp")
-  if [[ ${#GENERATED_GEATSC_SOURCES[@]} -gt 0 ]]; then
-    # The vast majority of generated geatsc modules are pure C++: they reference
-    # host types (NSView, NSColor, …) as plain C++ handle-wrapper structs, and the
-    # ObjC-backed method bodies live in the hand-written gea/apple/*.mm bridges
-    # (APPLE_BRIDGE_MMS), resolved at link. Compile those with the plain C++
-    # toolchain against the cxx runtime PCH — apple-native included — instead of
-    # forcing every module through `-ObjC++ -fobjc-arc`, which made each of the
-    # hundreds of TUs re-parse the entire AppKit/Metal/Foundation ObjC surface
-    # (native_bridge.h now guards those imports behind `#ifdef __OBJC__`).
-    #
-    # A small minority emit genuine ObjC syntax inline — the callback-target
-    # bridge (`[[GeaAppleObjCTarget alloc] …]`, `(__bridge void *)`) that an
-    # AppKit event handler lowers to. Those must stay on the .mm toolchain; detect
-    # them by content and route only those to MM_SOURCES below.
-    GENERATED_OBJCXX_KEYS=$'\n'
-    while IFS= read -r f; do
-      [[ -n "$f" ]] && GENERATED_OBJCXX_KEYS+="$f"$'\n'
-    done < <(grep -lE '__bridge|GeaAppleObjCTarget|@selector|@autoreleasepool|objc_msgSend' \
-      "${GENERATED_GEATSC_SOURCES[@]}" 2>/dev/null || true)
-    for f in "${GENERATED_GEATSC_SOURCES[@]}"; do
-      if [[ "$GENERATED_OBJCXX_KEYS" == *$'\n'"$f"$'\n'* ]]; then
-        GENERATED_OBJCXX_SOURCES+=("$f")
-      else
-        CXX_SOURCES+=("$f")
-      fi
-    done
-  else
-    CXX_SOURCES+=("$ROOT_DIR/targets/macos/main/macos_smoke_app.cpp")
-  fi
-  # Embedded-asset registry (plain C++) is compiled in regardless of
-  # apple-native mode — generated app modules may be Objective-C++, this never is.
-  if [[ "$THERMALRIGHT_DISPLAY_TARGET" == "1" && -f "$GENERATED_FONT_CPP" ]]; then
-    CXX_SOURCES+=("$GENERATED_FONT_CPP")
-  elif [[ -f "$GENERATED_FONT_CPP" ]]; then
-    # The windowed build skips the font TU, so carry its declared glyph set
-    # (baseline + --gea-font-charset) to the runtime TTF slots on its own.
-    node "$ROOT_DIR/targets/macos/runtime-glyphs.mjs" --out "$GENERATED_DIR/gea_runtime_glyphs_generated.cpp" "$GENERATED_FONT_CPP"
-    CXX_SOURCES+=("$GENERATED_DIR/gea_runtime_glyphs_generated.cpp")
-  fi
-  [[ -f "$GENERATED_ASSETS_CPP" ]] && CXX_SOURCES+=("$GENERATED_ASSETS_CPP")
-else
-  # Multi-app mode: the generated registry provides Application::init/frame
-  # AND ResidentApps::*, dispatching to whichever resident is active. Drop
-  # gea_app_entry.cpp and the inert lib/.../resident_apps.cpp to avoid
-  # duplicate symbols.
-  CXX_SOURCES+=("$RESIDENT_REGISTRY_CPP")
-  for f in "${RESIDENT_GEATSC_SOURCES[@]}"; do CXX_SOURCES+=("$f"); done
-  for f in "${RESIDENT_FONT_CPPS[@]}"; do CXX_SOURCES+=("$f"); done
-  # Resident font TUs prefix their symbols; the runtime TTF slots read the
-  # union of every resident's declared glyph set through the unprefixed hook.
-  if [[ ${#RESIDENT_FONT_CPPS[@]} -gt 0 ]]; then
-    node "$ROOT_DIR/targets/macos/runtime-glyphs.mjs" --out "$GENERATED_DIR/gea_runtime_glyphs_generated.cpp" "${RESIDENT_FONT_CPPS[@]}"
-    CXX_SOURCES+=("$GENERATED_DIR/gea_runtime_glyphs_generated.cpp")
-  fi
-  for f in "${RESIDENT_ASSET_CPPS[@]}"; do CXX_SOURCES+=("$f"); done
-  for f in "${RESIDENT_ENTRY_CPPS[@]}"; do CXX_SOURCES+=("$f"); done
+if [[ "$GEAOS_BUILD" == "1" ]]; then
+  CXX_DEFINES+=(-DGEA_GEAOS=1)
+  while IFS= read -r __cxxsrc; do CXX_SOURCES+=("$__cxxsrc"); done < <(gea_geaos_cxx_sources)
 fi
+
+GENERATED_OBJCXX_SOURCES=()
+# gea_app_entry.cpp provides Application::init/frame,
+# which calls the one __gea_top_level emitted by geatsc. In apple-native mode
+# that __gea_top_level builds the AppKit object graph and calls installRootView.
+CXX_SOURCES+=("$GEA_CORE/gea_app_entry.cpp")
+if [[ ${#GENERATED_GEATSC_SOURCES[@]} -gt 0 ]]; then
+  # The vast majority of generated geatsc modules are pure C++: they reference
+  # host types (NSView, NSColor, …) as plain C++ handle-wrapper structs, and the
+  # ObjC-backed method bodies live in the hand-written gea/apple/*.mm bridges
+  # (APPLE_BRIDGE_MMS), resolved at link. Compile those with the plain C++
+  # toolchain against the cxx runtime PCH — apple-native included — instead of
+  # forcing every module through `-ObjC++ -fobjc-arc`, which made each of the
+  # hundreds of TUs re-parse the entire AppKit/Metal/Foundation ObjC surface
+  # (native_bridge.h now guards those imports behind `#ifdef __OBJC__`).
+  #
+  # A small minority emit genuine ObjC syntax inline — the callback-target
+  # bridge (`[[GeaAppleObjCTarget alloc] …]`, `(__bridge void *)`) that an
+  # AppKit event handler lowers to. Those must stay on the .mm toolchain; detect
+  # them by content and route only those to MM_SOURCES below.
+  GENERATED_OBJCXX_KEYS=$'\n'
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && GENERATED_OBJCXX_KEYS+="$f"$'\n'
+  done < <(grep -lE '__bridge|GeaAppleObjCTarget|@selector|@autoreleasepool|objc_msgSend' \
+    "${GENERATED_GEATSC_SOURCES[@]}" 2>/dev/null || true)
+  for f in "${GENERATED_GEATSC_SOURCES[@]}"; do
+    if [[ "$GENERATED_OBJCXX_KEYS" == *$'\n'"$f"$'\n'* ]]; then
+      GENERATED_OBJCXX_SOURCES+=("$f")
+    else
+      CXX_SOURCES+=("$f")
+    fi
+  done
+else
+  CXX_SOURCES+=("$ROOT_DIR/targets/macos/main/macos_smoke_app.cpp")
+fi
+# Embedded-asset registry (plain C++) is compiled in regardless of
+# apple-native mode — generated app modules may be Objective-C++, this never is.
+if [[ "$THERMALRIGHT_DISPLAY_TARGET" == "1" && -f "$GENERATED_FONT_CPP" ]]; then
+  CXX_SOURCES+=("$GENERATED_FONT_CPP")
+elif [[ -f "$GENERATED_FONT_CPP" ]]; then
+  # The windowed build skips the font TU, so carry its declared glyph set
+  # (baseline + --gea-font-charset) to the runtime TTF slots on its own.
+  node "$ROOT_DIR/targets/macos/runtime-glyphs.mjs" --out "$GENERATED_DIR/gea_runtime_glyphs_generated.cpp" "$GENERATED_FONT_CPP"
+  CXX_SOURCES+=("$GENERATED_DIR/gea_runtime_glyphs_generated.cpp")
+fi
+[[ -f "$GENERATED_ASSETS_CPP" ]] && CXX_SOURCES+=("$GENERATED_ASSETS_CPP")
 
 MM_SOURCES=(
   # gea::platform::audio — the AVAudioEngine backend, shared verbatim with iOS.
@@ -1115,11 +1035,13 @@ MM_SOURCES=(
   "$ROOT_DIR/targets/macos/main/image_bridge.mm"
   "$ROOT_DIR/targets/macos/main/canvas_view.mm"
   "$ROOT_DIR/targets/macos/main/thermalright_hid_display.mm"
-  "$ROOT_DIR/targets/macos/main/macos_app_platform.mm"
   "$ROOT_DIR/targets/macos/main/macos_device_control.mm"
   "$ROOT_DIR/targets/macos/main/macos_host_device_control.mm"
   "$ROOT_DIR/targets/macos/main/macos_network.mm"
 )
+if [[ "$GEAOS_BUILD" == "1" ]]; then
+  MM_SOURCES+=("$ROOT_DIR/targets/macos/main/macos_app_platform.mm")
+fi
 # Fail rather than silently linking weak transport fallbacks from an older core.
 FRAMEWORK_OBJCXX_SOURCES="$(gea_fw_objcxx_sources)" || exit 1
 [[ -n "$FRAMEWORK_OBJCXX_SOURCES" ]] || { echo "Missing framework Apple transport sources" >&2; exit 1; }
@@ -1248,11 +1170,10 @@ needs_compile() {
 }
 
 # macOS ships bash 3.2, where "${arr[@]}" on an EMPTY array is an unbound-
-# variable error under `set -u` — RESIDENT_GEATSC_SOURCES is only populated in
-# multi-app mode, so guard with the [@]+ idiom (same as native-test-common.sh).
+# variable error under `set -u`, so guard with the [@]+ idiom (same as
+# native-test-common.sh).
 GEATSC_GENERATED_SOURCES=()
 for f in ${GENERATED_GEATSC_SOURCES[@]+"${GENERATED_GEATSC_SOURCES[@]}"}; do GEATSC_GENERATED_SOURCES+=("$f"); done
-for f in ${RESIDENT_GEATSC_SOURCES[@]+"${RESIDENT_GEATSC_SOURCES[@]}"}; do GEATSC_GENERATED_SOURCES+=("$f"); done
 GEATSC_GENERATED_SOURCE_KEYS=$'\n'
 for f in ${GEATSC_GENERATED_SOURCES[@]+"${GEATSC_GENERATED_SOURCES[@]}"}; do
   GEATSC_GENERATED_SOURCE_KEYS+="$f"$'\n'
@@ -1482,7 +1403,7 @@ if [[ "$MACOS_SHARED_RUNTIME_BUILTINS" == "1" ]]; then
     exit 1
   fi
   # Every consumer gets the same declaration-mode flag; exactly one owner is
-  # linked for the entire native build, including builds with resident apps.
+  # linked for the entire native build.
   # Use the real host prelude before the runtime implementation, just as the
   # generated units do, so engine/host types retain their existing ABI.
   sharedRuntimeOwner="$BUILD_DIR/gea_runtime_builtins_owner.cpp"
@@ -2103,22 +2024,13 @@ if [[ -n "$APP_META" && "${GEA_MACOS_PRERENDER:-0}" != "1" ]]; then
   fi
 fi
 
-# Copy any TTF / OTF referenced by @font-face in CSS — for resident-app
-# builds we walk every resident's app dir so fonts used by other tiles
-# are also bundled.
+# Copy any TTF / OTF referenced by @font-face in the app's CSS.
 if [[ "$MACOS_PIPELINE_CACHE" == "0" && "${GEA_MACOS_PRERENDER:-0}" != "1" ]]; then
 FONTS_OUT="$RES_DIR/Fonts"
 mkdir -p "$FONTS_OUT"
 APP_DIRS_FOR_FONTS=()
-if [[ ${#RESIDENT_IDS[@]} -eq 0 ]]; then
-  d="$(resolve_app_dir "$APP_ID")"
-  [[ -n "$d" ]] && APP_DIRS_FOR_FONTS+=("$d")
-else
-  for id in "${RESIDENT_IDS[@]}"; do
-    d="$(resolve_app_dir "$id")"
-    [[ -n "$d" ]] && APP_DIRS_FOR_FONTS+=("$d")
-  done
-fi
+d="$(resolve_app_dir "$APP_ID")"
+[[ -n "$d" ]] && APP_DIRS_FOR_FONTS+=("$d")
 for d in "${APP_DIRS_FOR_FONTS[@]}"; do
   GEA_FONT_MODULE_GRAPH="$GENERATED_DIR/module-graph/gea-module-graph.json" \
   node -e "
@@ -2191,14 +2103,7 @@ fi
 else
   APP_DIRS_FOR_FONTS=()
   APP_DIR_FOR_CONFIG="$(resolve_app_dir "$APP_ID")"
-  if [[ ${#RESIDENT_IDS[@]} -eq 0 ]]; then
-    [[ -n "$SINGLE_APP_DIR" ]] && APP_DIRS_FOR_FONTS+=("$SINGLE_APP_DIR")
-  else
-    for id in "${RESIDENT_IDS[@]}"; do
-      d="$(resolve_app_dir "$id")"
-      [[ -n "$d" ]] && APP_DIRS_FOR_FONTS+=("$d")
-    done
-  fi
+  [[ -n "$SINGLE_APP_DIR" ]] && APP_DIRS_FOR_FONTS+=("$SINGLE_APP_DIR")
   RESOURCE_SYNC_ARGS=(
     --resources-dir "$RES_DIR"
     --manifest "$BUILD_DIR/resources-owned.json"
@@ -2212,10 +2117,8 @@ else
   done
   # Stylesheets imported from workspace packages sit outside every app dir;
   # the module graph lists each one the bundle pulled in.
-  for graph in "$GENERATED_DIR/module-graph/gea-module-graph.json" \
-    "$GENERATED_DIR"/residents/*/module-graph/gea-module-graph.json; do
-    [[ -f "$graph" ]] && RESOURCE_SYNC_ARGS+=(--module-graph "$graph")
-  done
+  graph="$GENERATED_DIR/module-graph/gea-module-graph.json"
+  [[ -f "$graph" ]] && RESOURCE_SYNC_ARGS+=(--module-graph "$graph")
   RESOURCE_SYNC_RESULT="$(node "$ROOT_DIR/targets/macos/sync-resources.mjs" "${RESOURCE_SYNC_ARGS[@]}")"
   if [[ "$RESOURCE_SYNC_RESULT" == *'changed=1'* ]]; then BUNDLE_CONTENT_CHANGED=1; fi
 fi
@@ -2225,14 +2128,7 @@ fi
 # them by basename out of the app bundle. Runs in both pipeline-cache modes.
 SOUNDS_OUT="$RES_DIR/Sounds"
 SOUND_APP_DIRS=()
-if [[ ${#RESIDENT_IDS[@]} -eq 0 ]]; then
-  [[ -n "$SINGLE_APP_DIR" ]] && SOUND_APP_DIRS+=("$SINGLE_APP_DIR")
-else
-  for id in "${RESIDENT_IDS[@]}"; do
-    d="$(resolve_app_dir "$id")"
-    [[ -n "$d" ]] && SOUND_APP_DIRS+=("$d")
-  done
-fi
+[[ -n "$SINGLE_APP_DIR" ]] && SOUND_APP_DIRS+=("$SINGLE_APP_DIR")
 for d in ${SOUND_APP_DIRS[@]+"${SOUND_APP_DIRS[@]}"}; do
   srcSounds="$d/src/sounds"
   [[ -d "$srcSounds" ]] || continue
@@ -2342,7 +2238,4 @@ fi
 timing_mark hard-mute-preflight
 
 echo "Built $APP_BUNDLE"
-if [[ ${#RESIDENT_IDS[@]} -gt 0 ]]; then
-  echo "  residents bundled: ${RESIDENT_IDS[*]}"
-fi
 echo "Run: open '$APP_BUNDLE'"

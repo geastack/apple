@@ -85,6 +85,7 @@ export declare class UIAction extends NSObject {
 }
 
 export declare class ObjCTarget {
+  private readonly __geaNativeObject: never
   static create(callback: () => void): NSObject
 }
 
