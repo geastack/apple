@@ -14,6 +14,7 @@ export declare function watchPath(path: string, changed: () => void): number
 export declare function stopWatchingPath(handle: number): void
 
 export declare class NSObject {
+  private readonly __geaNativeObject: never
 }
 
 export declare class NSData extends NSObject {

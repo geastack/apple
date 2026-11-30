@@ -15,8 +15,8 @@ GEA_CORE="${GEA_CORE:-$(node -e 'try { process.stdout.write(require("path").dirn
 
 # Include roots come from the framework's own manifest rather than being spelled
 # out here: the split scattered what was one `lib/gea-embedded/` tree across
-# core, host, engine, elements and geaos, and the manifest is the only authority
-# on where each part landed.
+# core, host, engine and elements, and the manifest is the only authority on
+# where each part landed.
 GEA_FW_INCLUDES=()
 # Defined even when core is absent: the skipped assertions below still expand
 # this path to build their arguments, before the skip is decided.
@@ -25,8 +25,7 @@ if [ -n "$GEA_CORE" ]; then
   GEA_HOST_DIR="${GEA_HOST_DIR:-$GEA_CORE/../host}"
   GEA_ENGINE_DIR="${GEA_ENGINE_DIR:-$GEA_CORE/../engine}"
   GEA_ELEMENTS_DIR="${GEA_ELEMENTS_DIR:-$GEA_CORE/../elements}"
-  GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
-  export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR GEA_GEAOS_PACKAGE_DIR
+  export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
   # shellcheck source=/dev/null
   source "$GEA_CORE/gea_sources.sh"
   while IFS= read -r __inc; do GEA_FW_INCLUDES+=("$__inc"); done < <(gea_fw_include_flags)

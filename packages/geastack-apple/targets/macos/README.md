@@ -117,9 +117,14 @@ runs the measurement harness (offline render, RMS + measured frequency);
 
 Also implemented in `main/`: HTTP(S) `fetch` over `NSURLSession`
 (`macos_network.mm`), battery level from IOKit power sources and pointer
-input as touch (`macos_sensors.cpp`), timers (`macos_timers.mm`), launching
-other apps' bundles (`macos_app_platform.mm`), and the `runDeviceCommand`
-shell escape hatch (`macos_device_control.mm`).
+input as touch (`macos_sensors.cpp`), timers (`macos_timers.mm`), and the
+`runDeviceCommand` shell escape hatch (`macos_device_control.mm`).
+
+One build is one app: a single app never compiles, includes or links GeaOS.
+GeaOS is a separate product with its own build; `GEA_GEAOS=1` requests that
+build, which adds the GeaOS sources and include root from core's source
+manifest, `-DGEA_GEAOS=1`, and `macos_app_platform.mm` (the GeaOS app host
+that launches other apps' bundles).
 
 Stubbed in `main/macos_sensors.cpp`: the accelerometer/gyroscope (tilt 0,
 gravity on Z) and the embedded memory diagnostics (all zeros).

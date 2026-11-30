@@ -19,7 +19,7 @@ extern void gea_macos_debugger_start();
 #include "thermalright_hid_display.h"
 
 // Optional app-owned process cleanup, before the native runtime/static teardown.
-// No callback on a skin/resident-app replacement; this is actual process exit.
+// No callback on a skin replacement; this is actual process exit.
 extern "C" __attribute__((weak)) void gea_native_application_terminate() {}
 namespace {
 void geaRetireNativeProcess() noexcept {
@@ -39,7 +39,10 @@ struct GeaNativeTerminationGuard {
 };
 }
 
+#if GEA_GEAOS
+// GeaOS builds only (build-macos.sh with GEA_GEAOS=1): macos_app_platform.mm.
 namespace gea::macos { void installAppLauncherPlatform(const char *currentAppId); }
+#endif
 namespace gea::macos { void installWifiDriver(); int nodeIdForView(NSView *view); }
 
 #include "app.h"
@@ -51,12 +54,6 @@ namespace gea::macos { void installWifiDriver(); int nodeIdForView(NSView *view)
 #define GEA_MACOS_PRERENDER_VIDEO 1
 #endif
 #include "platform/file_cache.h"
-#if __has_include("resident_apps.h")
-#include "resident_apps.h"
-#define GEA_MACOS_HAS_RESIDENT_APPS 1
-#else
-#define GEA_MACOS_HAS_RESIDENT_APPS 0
-#endif
 #include "ui/document.h"
 #include "ui/node.h"
 #include "ui/node_model.h"
@@ -470,17 +467,26 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	NSString *fontsDir = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"Fonts"];
 	gea::macos::registerCustomTtfDirectory(fontsDir);
 
-	// Register the GeaOS host so JSX-level Apps.launch('foo') opens
+#if GEA_GEAOS
+	// GeaOS build: register the GeaOS host so JSX-level Apps.launch('foo') opens
 	// dist/foo/Foo.app and terminates this process. Derive the current app
 	// id from CFBundleIdentifier (set by Info.plist.in to com.gea.<id>).
-	NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-	NSString *currentId = [bundleId hasPrefix:@"com.gea."] ? [bundleId substringFromIndex:8] : @"";
-	gea::macos::installAppLauncherPlatform(currentId.UTF8String);
+	{
+		NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+		NSString *currentId = [bundleId hasPrefix:@"com.gea."] ? [bundleId substringFromIndex:8] : @"";
+		gea::macos::installAppLauncherPlatform(currentId.UTF8String);
+	}
+#endif
 
 	if (thermalrightTarget) {
 		NSLog(@"[gea-thermalright] headless display target %dx%d",
 		      gea::platform::display::kWidth,
 		      gea::platform::display::kHeight);
+		// Seed the timer clock with the frame clock before the program's top level
+		// runs: a setTimeout scheduled during init otherwise reads the host's
+		// steady clock (time since boot) while frames pass time since launch,
+		// and its deadline never arrives.
+		gea::host::runAnimationFrameCallbacks(gea_embedded_now_ms());
 		gea::framework::app::Application::init(gea::platform::display::kWidth,
 		                                       gea::platform::display::kHeight);
 		[self tick];
@@ -564,6 +570,11 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	gea_appkit_host_attach((__bridge void *)self.rootView, size.width, size.height,
 	                       self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 1.0);
 	gea_macos_smoke_log("[gea-macos] before Application::init");
+	// Seed the timer clock with the frame clock before the program's top level
+	// runs: a setTimeout scheduled during init otherwise reads the host's
+	// steady clock (time since boot) while frames pass time since launch,
+	// and its deadline never arrives.
+	gea::host::runAnimationFrameCallbacks(gea_embedded_now_ms());
 	gea::framework::app::Application::init(static_cast<int>(size.width), static_cast<int>(size.height));
 	gea_macos_smoke_log("[gea-macos] after Application::init");
 
@@ -717,32 +728,6 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 			std::fprintf(stderr, "[gea-macos] tick %d now=%d\n", tickCount, gea_embedded_now_ms());
 		}
 	}
-	// Drain any pending resident-app launch from the previous frame BEFORE
-	// running app::frame for this tick. When the launcher's onPress called
-	// Apps.launch('foo'), the registry pushed 'foo' onto its pending queue;
-	// here we pop it, select it as the new active resident, and re-run
-	// Application::init so its __gea_top_level mounts the new UI. After this
-	// switch, Application::frame below targets the new resident.
-#if GEA_MACOS_HAS_RESIDENT_APPS
-	{
-		char pendingId[64] = "";
-		if (gea::framework::apps::ResidentApps::consumeLaunch(pendingId, sizeof(pendingId))) {
-			if (gea::framework::apps::ResidentApps::select(pendingId)) {
-				NSSize sz = gea::macos::thermalright::enabled()
-					? NSMakeSize(gea::platform::display::kWidth, gea::platform::display::kHeight)
-					: self.rootView.bounds.size;
-				gea::macos::MacosRenderer::instance().teardown();
-				// Node ids are recycled by the next mount, so animations still
-				// running against the outgoing app's nodes must be dropped
-				// before it is torn down (runtime.cpp does this via
-				// LaunchSurface). The scan below restarts them for the new app.
-				gea::css::AnimationEngine::instance().clear();
-				gea::framework::app::Application::init(static_cast<int>(sz.width),
-				                                       static_cast<int>(sz.height));
-			}
-		}
-	}
-#endif
 	static const bool profile = std::getenv("GEA_NATIVE_FRAME_PROFILE") != nullptr;
 	using Clock = std::chrono::steady_clock;
 	const auto applicationBegin = profile ? Clock::now() : Clock::time_point{};
@@ -758,21 +743,11 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	// loop and never compiled that file, so `data-anim` declarative animations
 	// and @keyframes rules were registered and then never started or advanced —
 	// every animated app rendered its first frame and froze. Mirrors
-	// runtime.cpp: scan once per mounted app (activeId change, or exactly once
-	// in a single-app build where activeId() is always null), then tick.
+	// runtime.cpp: scan once for the mounted app, then tick.
 	{
-		const char *active = nullptr;
-#if GEA_MACOS_HAS_RESIDENT_APPS
-		active = gea::framework::apps::ResidentApps::activeId();
-#endif
-		static char lastScannedAnim[64] = {0};
-		static bool singleAppAnimScanned = false;
-		const bool shouldScan = active ? std::strcmp(active, lastScannedAnim) != 0 : !singleAppAnimScanned;
-		if (shouldScan) {
-			if (active)
-				std::strncpy(lastScannedAnim, active, sizeof(lastScannedAnim) - 1);
-			else
-				singleAppAnimScanned = true;
+		static bool animScanned = false;
+		if (!animScanned) {
+			animScanned = true;
 			gea::css::DeclarativeAnimations::scanAndStart(gea_embedded_now_ms());
 		}
 	}

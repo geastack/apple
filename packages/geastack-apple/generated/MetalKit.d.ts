@@ -18,5 +18,6 @@ export declare class MTKView extends UIView {
 }
 
 export declare class MTKViewDelegate {
+  private readonly __geaNativeObject: never
   static create(drawInMTKView: () => void): MTKViewDelegate
 }

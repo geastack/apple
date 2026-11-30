@@ -6,5 +6,6 @@ export declare function updateLiveActivity(activity: LiveActivityHandle, content
 export declare function endLiveActivity(activity: LiveActivityHandle): void
 
 export declare class LiveActivityHandle {
+  private readonly __geaNativeObject: never
   readonly id: string
 }
