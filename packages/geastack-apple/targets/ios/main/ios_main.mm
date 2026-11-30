@@ -8,10 +8,10 @@
 #endif
 
 #include "app.h"
-#include "apps.h"
 #include "canvas.h"
 #include "css/animation.h"
 #include "css/declarative.h"
+#include "host/timers.h"
 #include "display.h"
 #include "display_underlay.h"
 #include "event.h"
@@ -831,6 +831,11 @@ static void dispatchRemoteKey(int keyCode)
 	self.extensionLayout = CGSizeMake(rootSize.width, rootSize.height * viewportScale);
 	gea_uikit_host_attach((__bridge void *)self.rootView, rootSize.width, rootSize.height, viewportScale);
 	const bool extensionsBegun = gea_uikit_host_begin_frame() != 0;
+	// Seed the timer clock with the frame clock before the program's top level
+	// runs: a setTimeout scheduled during init otherwise reads the host's
+	// steady clock (time since boot) while frames pass time since launch,
+	// and its deadline never arrives.
+	gea::host::runAnimationFrameCallbacks(gea_embedded_now_ms());
 	gea::framework::app::Application::init(viewportWidth, viewportHeight, devicePixelRatio);
 	if (extensionsBegun) gea_uikit_host_end_frame();
 	[self syncAppBackgroundColor];

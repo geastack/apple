@@ -5,7 +5,7 @@
 // The font generator puts that set -- its raster baseline plus every
 // `--gea-font-charset` the app's CSS names -- into gea_embedded_font_generated.cpp,
 // but a windowed macOS build does not link that TU (it carries baked atlases the
-// window never uses), and resident builds prefix its symbols. Without this file
+// window never uses). Without this file
 // the engine's weak default applies and `·`, `€`, `–` render as `?`.
 //
 // usage: runtime-glyphs.mjs --out <file.cpp> <gea_embedded_font_generated.cpp>...

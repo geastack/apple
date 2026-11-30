@@ -62,6 +62,7 @@ const appIconAssetsDir = path.join(generatedDir, 'Assets.xcassets')
 // exactly (e.g. SDK 23F81a needs a 23F81a runtime, not a 23F73 one) — a skew that
 // blocks otherwise-fine builds. Skipping it yields an app with the default icon.
 const tvos = process.env.GEA_APPLE_UIKIT_PLATFORM === 'tvos'
+const geaosBuild = process.env.GEA_GEAOS === '1'
 const buildConfig = process.env.GEA_BUILD_CONFIG_JSON
   ? JSON.parse(fs.readFileSync(process.env.GEA_BUILD_CONFIG_JSON, 'utf8'))
   : {}
@@ -205,13 +206,16 @@ const sources = [
   source(path.join(iosDir, 'main/press_bridge.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_display.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_timers.mm'), 'sourcecode.cpp.objcpp'),
-  source(path.join(iosDir, 'main/ios_app_platform.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_memory.cpp')),
   // gea::platform::audio — the AVAudioEngine backend, shared verbatim with macOS.
   source(path.join(iosDir, '../shared/apple_audio.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_sensors.mm'), 'sourcecode.cpp.objcpp'),
+  ...(!tvos ? [
+    source(path.join(iosDir, 'main/ios_http.mm'), 'sourcecode.cpp.objcpp'),
+    source(path.join(iosDir, 'main/ios_microphone.mm'), 'sourcecode.cpp.objcpp'),
+    source(path.join(iosDir, 'main/ios_websocket.mm'), 'sourcecode.cpp.objcpp'),
+  ] : []),
   source(path.join(iosDir, 'main/ios_camera.mm'), 'sourcecode.cpp.objcpp'),
-  source(path.join(iosDir, 'main/ios_apps.c'), 'sourcecode.c.c'),
   ...appNativeSources,
   // Framework C/C++ sources come from @geastack/core/gea_sources.sh,
   // passed by build-ios.sh via env (iOS-curated: camera kept since ios_camera.mm
@@ -225,6 +229,19 @@ const sources = [
   ...generatedProgramSources,
   appleNativeBridgeSource,
 ].filter(existing)
+// A single app never compiles GeaOS. A GeaOS build (GEA_GEAOS=1, set up by
+// build-ios.sh) adds the manifest's geaos sources and the iOS GeaOS app host.
+if (geaosBuild) {
+  const geaosAppHost = source(path.join(iosDir, 'main/ios_app_platform.mm'), 'sourcecode.cpp.objcpp')
+  if (!existing(geaosAppHost)) {
+    console.error(`GEA_GEAOS=1 but the iOS GeaOS app host ${geaosAppHost.file} does not exist`)
+    process.exit(1)
+  }
+  sources.push(
+    ...(process.env.GEA_GEAOS_CXX_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f)),
+    geaosAppHost,
+  )
+}
 
 const fontGenerated = source(path.join(generatedDir, 'gea_embedded_font_generated.cpp'))
 if (existing(fontGenerated)) sources.push(fontGenerated)
@@ -262,7 +279,7 @@ const frameworks = [
   'Photos.framework',
   'Security.framework',
   'UserNotifications.framework',
-  ...(!tvos ? ['EventKit.framework'] : []),
+  ...(!tvos ? ['EventKit.framework', 'Network.framework', 'CFNetwork.framework'] : []),
   'Metal.framework',
   'MetalKit.framework',
   'Foundation.framework',
@@ -354,6 +371,8 @@ const includePaths = [
   // Framework include roots (core/host/engine includes + vendor/stb + AnimatedGIF)
   // from the shared manifest gea_sources.sh, passed by build-ios.sh via env.
   ...(process.env.GEA_FW_INCLUDE_DIRS || '').split('\n').filter(Boolean),
+  ...(geaosBuild ? (process.env.GEA_GEAOS_INCLUDE_DIRS || '').split('\n').filter(Boolean) : []),
+  ...(!tvos && process.env.GEA_HOST_DIR ? [process.env.GEA_HOST_DIR] : []),
 ]
 
 // OTHER_LDFLAGS -no_deduplicate: ld64 folds functions with identical code by
@@ -363,6 +382,7 @@ const includePaths = [
 function buildSettings(configuration) {
   const preprocessorDefinitions = [
     'GEA_EMBEDDED_GIF_C_API=1',
+    ...(geaosBuild ? ['GEA_GEAOS=1'] : []),
     ...(viewport.width === undefined ? [] : [
       `GEA_UIKIT_VIEWPORT_WIDTH=${viewport.width}`,
       `GEA_UIKIT_VIEWPORT_HEIGHT=${viewport.height}`,

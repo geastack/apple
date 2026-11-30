@@ -42,7 +42,8 @@ const cpp = (dir) => readdirSync(`${pkg}/${dir}`).filter((file) => file.endsWith
 export async function runNativeTest(name, { sources = [], test, source, frameworks = [], args = [[]], env: extraEnv = {} }) {
   const objects = `${dist}/${name}-objects`
   mkdirSync(objects, { recursive: true })
-  const units = [...cpp('engine'), ...cpp('engine/ui'), ...cpp('elements/ui'), `${pkg}/core/events.cpp`]
+  // program.cpp holds the loaded program the engine's font lookup asks for.
+  const units = [...cpp('engine'), ...cpp('engine/ui'), ...cpp('elements/ui'), `${pkg}/core/events.cpp`, `${pkg}/core/program.cpp`]
   const jobs = units.map((file, index) => [file, `${objects}/${index}.o`, flags])
   jobs.push([`${pkg}/engine/vendor/AnimatedGIF/AnimatedGIF.c`, `${objects}/gif.o`, ['-O0', '-DGEA_EMBEDDED_GIF_C_API']])
   writeFileSync(`${objects}/host-stubs.cpp`, hostStubs)
