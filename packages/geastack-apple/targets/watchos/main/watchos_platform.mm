@@ -1,6 +1,7 @@
 #import <WatchKit/WatchKit.h>
 
 #include "camera.h"
+#include "host/background.h"
 #include "power.h"
 
 #include <cmath>
@@ -93,3 +94,101 @@ bool Power::vibrate(double durationMs, int strength)
 }
 
 }  // namespace gea::platform::power
+
+// BackgroundSession: a WKExtendedRuntimeSession keeps the app running, frame
+// loop included (watchos_app.swift keeps ticking while one is active), with the
+// display off or the wrist down. watchOS takes the session's kind from the
+// app's Info.plist WKBackgroundModes, so start() checks the requested type is
+// listed there; it must be called while the app is on screen.
+
+@interface GeaWatchRuntimeSession : NSObject <WKExtendedRuntimeSessionDelegate>
+@property(nonatomic, strong) WKExtendedRuntimeSession *session;
+@property(nonatomic, assign) const char *state;
+@end
+
+@implementation GeaWatchRuntimeSession
+
+- (instancetype)init
+{
+	if ((self = [super init])) _state = "idle";
+	return self;
+}
+
+- (void)extendedRuntimeSessionDidStart:(WKExtendedRuntimeSession *)session
+{
+	if (session == _session) _state = "running";
+}
+
+- (void)extendedRuntimeSessionWillExpire:(WKExtendedRuntimeSession *)session
+{
+	if (session == _session) _state = "expiring";
+}
+
+- (void)extendedRuntimeSession:(WKExtendedRuntimeSession *)session
+	didInvalidateWithReason:(WKExtendedRuntimeSessionInvalidationReason)reason
+	                  error:(NSError *)error
+{
+	if (session != _session) return;
+	if (error) NSLog(@"gea: extended runtime session ended (%ld): %@", static_cast<long>(reason), error.localizedDescription);
+	_session = nil;
+	_state = "ended";
+}
+
+@end
+
+namespace {
+
+GeaWatchRuntimeSession *runtimeSession()
+{
+	static GeaWatchRuntimeSession *shared = [[GeaWatchRuntimeSession alloc] init];
+	return shared;
+}
+
+bool listedBackgroundMode(const char *type)
+{
+	NSArray *modes = [NSBundle.mainBundle objectForInfoDictionaryKey:@"WKBackgroundModes"];
+	NSString *wanted = [NSString stringWithUTF8String:type ? type : ""];
+	return [modes isKindOfClass:NSArray.class] && [modes containsObject:wanted];
+}
+
+}  // namespace
+
+namespace gea::platform::background {
+
+bool start(const char *type)
+{
+	GeaWatchRuntimeSession *shared = runtimeSession();
+	if (shared.session) return true;
+	if (!listedBackgroundMode(type)) {
+		NSLog(@"gea: BackgroundSession.start('%s') needs \"%s\" in watchos.json infoPlist.WKBackgroundModes", type, type);
+		return false;
+	}
+	WKExtendedRuntimeSession *session = [[WKExtendedRuntimeSession alloc] init];
+	session.delegate = shared;
+	shared.session = session;
+	shared.state = "starting";
+	[session start];
+	return true;
+}
+
+void stop()
+{
+	GeaWatchRuntimeSession *shared = runtimeSession();
+	if (!shared.session) return;
+	[shared.session invalidate];
+	shared.session = nil;
+	shared.state = "ended";
+}
+
+const char *state()
+{
+	return runtimeSession().state;
+}
+
+}  // namespace gea::platform::background
+
+extern "C" int gea_watchos_background_active(void)
+{
+	const std::string value = gea::platform::background::state();
+	return value == "starting" || value == "running" || value == "expiring";
+}
