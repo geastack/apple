@@ -84,6 +84,10 @@ source "$GEA_CORE/gea_sources.sh"
 export GEA_FW_CXX_SOURCES="$(gea_fw_cxx_sources | grep -vE "/(runtime|services/[a-z_]+)\.cpp\$")"
 export GEA_FW_C_SOURCES="$(gea_fw_c_sources)"
 export GEA_FW_INCLUDE_DIRS="$(gea_fw_include_flags | sed "s/^-I//")"
+# The Objective-C++ host backends (CoreBluetooth central, Security P-256,
+# AudioToolbox Opus, the data directory). ios_websocket.mm already includes
+# websocket_apple.mm, so it is left out here.
+export GEA_FW_OBJCXX_SOURCES="$(gea_fw_objcxx_sources | grep -v "/websocket_apple\.mm$")"
 # A single app never compiles, includes or links GeaOS. GEA_GEAOS=1 requests a
 # GeaOS build: generate-xcode-project.mjs then adds these sources and include
 # roots, GEA_GEAOS=1 and the iOS GeaOS app host (main/ios_app_platform.mm).
