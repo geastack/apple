@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Merge the optional `infoPlist` object of an app's macos.json into the
+// Merge the optional `infoPlist` object of an app's macos.json (ios.json, tvos.json, watchos.json) into the
 // generated Info.plist, so an app can declare its own keys (for example
 // NSCalendarsFullAccessUsageDescription) without a per-app template. Each key
 // is written with `plutil -replace`, so values may be any JSON plutil accepts:

@@ -83,6 +83,13 @@ fs.writeFileSync(
     .replaceAll('@APP_DISPLAY_NAME@', displayName.replaceAll('&', '&amp;').replaceAll('<', '&lt;'))
     .replaceAll('@BUNDLE_ID@', bundleId),
 )
+// The app's own keys (usage descriptions such as NSBluetoothAlwaysUsageDescription)
+// come from the optional `infoPlist` object of watchos.json next to its package.json,
+// merged the same way macOS merges macos.json.
+const watchConfig = path.join(appRoot, 'watchos.json')
+if (fs.existsSync(watchConfig)) {
+  execFileSync(process.execPath, [path.join(watchDir, '../macos/merge-info-plist.mjs'), plistOut, watchConfig], { stdio: 'inherit' })
+}
 
 function id(label) {
   return crypto.createHash('sha1').update(label).digest('hex').slice(0, 24).toUpperCase()
@@ -157,6 +164,9 @@ const sources = [
   // build-watchos.sh (no services or single-app runtime shell).
   ...(process.env.GEA_FW_C_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f, 'sourcecode.c.c')),
   ...(process.env.GEA_FW_CXX_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f)),
+  // Each Objective-C++ backend links its own system framework (CoreBluetooth,
+  // Security, AudioToolbox) through a Mach-O linker option.
+  ...(process.env.GEA_FW_OBJCXX_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f, 'sourcecode.cpp.objcpp')),
   // Application::init/frame, which call the __gea_top_level geatsc emitted.
   source(path.join(geaCore, 'gea_app_entry.cpp')),
   ...readGeatscSources(generatedDir),
