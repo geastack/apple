@@ -176,7 +176,9 @@ audio::OscillatorNode note(double frequency, audio::OscillatorType type, double 
 	return oscillator;
 }
 
-std::string writeTestWav(double frequency, double seconds, int sampleRate)
+// A second frequency, when given, takes over halfway through the file, so a
+// seek can be checked by pitch.
+std::string writeTestWav(double frequency, double seconds, int sampleRate, double secondFrequency = 0.0)
 {
 	const char *tmp = std::getenv("TMPDIR");
 	std::string path = (tmp != nullptr && tmp[0] != '\0') ? tmp : "/var/tmp";
@@ -186,7 +188,8 @@ std::string writeTestWav(double frequency, double seconds, int sampleRate)
 	const int frames = static_cast<int>(seconds * sampleRate);
 	std::vector<std::int16_t> samples(static_cast<std::size_t>(frames));
 	for (int frame = 0; frame < frames; ++frame) {
-		const double phase = 2.0 * M_PI * frequency * static_cast<double>(frame) / sampleRate;
+		const double tone = secondFrequency > 0.0 && frame >= frames / 2 ? secondFrequency : frequency;
+		const double phase = 2.0 * M_PI * tone * static_cast<double>(frame) / sampleRate;
 		samples[static_cast<std::size_t>(frame)] = static_cast<std::int16_t>(std::sin(phase) * 12000.0);
 	}
 
@@ -540,6 +543,75 @@ int main(int argc, char **argv)
 			      format("%.2f Hz vs 700 Hz", frequency).c_str());
 			audio::AudioSystem::stopPlayback();
 			check(!audio::AudioSystem::playFile("/definitely/not/here.wav"), "missing file reports failure", "false");
+			std::remove(path.c_str());
+		}
+	}
+
+	// -------------------------------------------------------------- test 11b
+	// File position, seek and end: what HTMLAudioElement.currentTime,
+	// .duration, .paused and .ended are built on. One second: 500 Hz for the
+	// first half, 900 Hz for the second.
+	std::printf("\n11b. playFileFrom / playbackPosition / playbackFinished\n");
+	{
+		const std::string path = writeTestWav(500.0, 1.0, 44100, 900.0);
+		if (path.empty()) {
+			check(false, "could not write the test wav", "");
+		} else {
+			const double length = audio::AudioSystem::playbackDuration(path);
+			check(std::fabs(length - 1.0) < 1e-6, "playbackDuration reads the file length",
+			      format("%.6f s", length).c_str());
+			check(std::isnan(audio::AudioSystem::playbackDuration("/definitely/not/here.wav")),
+			      "playbackDuration of a missing file is NaN", "");
+
+			check(audio::AudioSystem::playFile(path), "playFile reported success", "");
+			render(0.30);
+			const double early = audio::AudioSystem::playbackPosition();
+			check(std::fabs(early - 0.30) < 0.03, "position follows the render clock",
+			      format("%.4f s after 0.30 s", early).c_str());
+			check(!audio::AudioSystem::playbackFinished(), "not finished mid-file", "");
+
+			check(audio::AudioSystem::playFileFrom(path, 0.60), "seek while playing reported success", "");
+			const Capture seeked = render(0.20);
+			std::size_t onset = 0;
+			while (onset < seeked.frames() && std::fabs(seeked.left(onset)) < 1e-4) ++onset;
+			const double afterSeek = audio::AudioSystem::playbackPosition();
+			const double seekedPitch = measuredFrequency(seeked, 0.02, 0.18);
+			check(std::fabs(afterSeek - 0.80) < 0.03, "position continues from the seek target",
+			      format("%.4f s, want 0.80", afterSeek).c_str());
+			check(std::fabs(seekedPitch - 900.0) < 8.0, "audio after the seek is the second half",
+			      format("%.2f Hz vs 900 Hz", seekedPitch).c_str());
+			// stop + scheduleSegment + play takes effect on the next render
+			// cycle, so the gap is at most one render quantum (the offline
+			// 4096-frame pull here, one IO buffer on a device), never longer.
+			check(onset <= 4096, "seek gap is at most one render quantum", format("%zu frames", onset).c_str());
+
+			audio::AudioSystem::stopPlayback();
+			const double held = audio::AudioSystem::playbackPosition();
+			render(0.10);
+			check(std::fabs(audio::AudioSystem::playbackPosition() - held) < 1e-9 && std::fabs(held - 0.80) < 0.03,
+			      "stopPlayback holds the position", format("%.4f s", held).c_str());
+			check(!audio::AudioSystem::playbackFinished(), "a stopped file is not finished", "");
+
+			check(audio::AudioSystem::playFileFrom(path, held), "resume from the held position", "");
+			render(0.30);
+			check(audio::AudioSystem::playbackFinished(), "finished after playing to the end", "");
+			check(std::fabs(audio::AudioSystem::playbackPosition() - 1.0) < 1e-9, "finished position is the length",
+			      format("%.6f s", audio::AudioSystem::playbackPosition()).c_str());
+			const double tail = rms(render(0.10), 0.0, 0.10);
+			check(tail < 1e-6, "silent after the end", format("rms %.9f", tail).c_str());
+
+			check(audio::AudioSystem::playFileFrom(path, 5.0), "seek past the end reports success", "");
+			check(audio::AudioSystem::playbackFinished(), "seek past the end finishes at once", "");
+			check(std::fabs(audio::AudioSystem::playbackPosition() - 1.0) < 1e-9, "past-the-end position clamps to the length", "");
+
+			// stop() fires the completion handler of the segment it stops: that
+			// must not read as the end.
+			check(audio::AudioSystem::playFileFrom(path, 0.0), "replay from 0", "");
+			render(0.05);
+			check(audio::AudioSystem::playFileFrom(path, 0.25), "seek again", "");
+			render(0.05);
+			check(!audio::AudioSystem::playbackFinished(), "the stopped segment's completion is ignored", "");
+			audio::AudioSystem::stopPlayback();
 			std::remove(path.c_str());
 		}
 	}

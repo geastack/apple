@@ -18,7 +18,9 @@
 #include "press_bridge.h"
 
 #include "ui/tree_internal.h"
+#include "ui/internal.h"
 #include "ui/node_model.h"
+#include "ui/style_values.h"
 
 #include "events.h"
 
@@ -126,8 +128,11 @@ static void geaRetireNativeView(NSView *view) {
    const NSRect measured = [self.attributedStringValue boundingRectWithSize:NSMakeSize(content.size.width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
    content.origin.y += std::max<CGFloat>(0, (content.size.height - measured.size.height) / 2);
  }
- [self.attributedStringValue drawWithRect:content
-	                                options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
+ // `text-overflow: ellipsis` (applyTextProps sets truncatesLastVisibleLine):
+ // the truncating-tail paragraph only cuts with "…" when drawing asks for it.
+ NSStringDrawingOptions options = NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading;
+ if (self.truncatesLastVisibleLine) options |= NSStringDrawingTruncatesLastVisibleLine;
+ [self.attributedStringValue drawWithRect:content options:options];
 }
 @end
 
@@ -557,7 +562,9 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
         auto &inputTree=gea::embedded::ui::Tree::instance();
         for(int i=0;i<inputTree.nodeCount();++i)if(std::strcmp(inputTree.getAttribute(i,"data-gea-inputs"),"true")==0){customInputs=true;break;}
         if(customInputs)[root.window makeFirstResponder:root];
-        else if(root.window.firstResponder!=root.window)[root.window makeFirstResponder:nil];
+        // The root keeps the keyboard (Escape, arrows, shortcuts reach the app's
+        // key listeners); a root that takes no keys hands it to the window.
+        else if(root.window.firstResponder!=root)[root.window makeFirstResponder:[root acceptsFirstResponder]?root:nil];
 
 		// Mouse-down: hit-test now, remember the node so the move and up
 		// phases dispatch to the same target even if the cursor drifts.
@@ -1359,6 +1366,8 @@ CGColorRef createStyleCGColor(gea::embedded::ui::style_color_t color, uint8_t al
 	return faded;
 }
 
+bool needsEdgeBorders(const gea::embedded::ui::ComputedStyle &style);
+
 // border-radius. Uniform circular radii stay on layer.cornerRadius (the cheap
 // path every already-correct app takes); elliptical or per-corner radii get a
 // CAShapeLayer, because cornerRadius is one scalar and physically cannot say
@@ -1368,7 +1377,9 @@ void applyCornerRadius(NSView *view, const gea::embedded::ui::Node &node, CGFloa
                        bool blurred)
 {
 	const ResolvedRadii radii = resolveRadii(node, w, h);
-	const CGFloat borderWidth = static_cast<CGFloat>(std::max(0, static_cast<int>(node.style.border_width)));
+	// Dashed/dotted and per-side borders are applyEdgeBorders' strokes.
+	const CGFloat borderWidth = needsEdgeBorders(node.style)
+	    ? 0 : static_cast<CGFloat>(std::max(0, static_cast<int>(node.style.border_width)));
 
 	if (radii.uniform) {
 		dropShapeLayer(view, &kShapeMaskKey);
@@ -1471,6 +1482,176 @@ void applyCornerRadius(NSView *view, const gea::embedded::ui::Node &node, CGFloa
 		stroke.lineWidth = borderWidth;
 	} else {
 		dropShapeLayer(view, &kShapeStrokeKey);
+	}
+}
+
+// CSS borders the layer's own uniform `borderWidth` cannot draw: dashed or
+// dotted `border-style`, and per-side widths or colors (`border-bottom: 1px
+// dashed #0a4a20`). Up to four CAShapeLayer strokes, one per side, or one
+// stroke along the rounded border box when every side matches and a corner is
+// rounded. applyViewStyle and applyCornerRadius leave the border to these.
+char kBorderEdgeKeys[4];
+
+bool needsEdgeBorders(const gea::embedded::ui::ComputedStyle &style)
+{
+	using namespace gea::embedded::ui;
+	return hasBrokenBorderStyle(style) || hasSideBorder(style) || (hasAnyBorder(style) && borderColorsDiffer(style));
+}
+
+CAShapeLayer *edgeBorderLayer(NSView *view, int side)
+{
+	CAShapeLayer *layer = cachedShapeLayer(view, &kBorderEdgeKeys[side]);
+	if (!layer.actions[@"lineWidth"]) {
+		NSMutableDictionary *actions = [layer.actions mutableCopy] ?: [NSMutableDictionary dictionary];
+		for (NSString *key in @[ @"lineWidth", @"lineDashPattern", @"lineDashPhase", @"lineCap", @"frame" ])
+			actions[key] = [NSNull null];
+		layer.actions = actions;
+	}
+	if (layer.superlayer != view.layer) [view.layer addSublayer:layer];
+	return layer;
+}
+
+// Browser-like dash geometry for a stroke of `length` px drawn `width` px wide:
+// dashed = dashes of 3x the width (at least 4px) with equal gaps, dotted =
+// width-sized dots (round once they are 3px or more). The gap stretches so the
+// stroke starts and ends on a dash, as Chrome does along each edge. `closed`
+// strokes (a rounded border box) instead divide the perimeter evenly.
+void applyDashPattern(CAShapeLayer *layer, int style, CGFloat width, CGFloat length, bool closed)
+{
+	using gea::embedded::ui::kBorderStyleDotted;
+	layer.lineCap = kCALineCapButt;
+	layer.lineDashPhase = 0;
+	if (length <= 0 || width <= 0) { layer.lineDashPattern = nil; return; }
+	const bool dotted = style == kBorderStyleDotted;
+	const bool round = dotted && width >= 3;
+	const CGFloat dash = dotted ? (round ? 0 : width) : std::max<CGFloat>(4, 3 * width);
+	const CGFloat mark = dotted ? width : dash;  // painted length of one dash/dot
+	const CGFloat gap = dotted ? width : dash;
+	if (round) layer.lineCap = kCALineCapRound;
+	CGFloat period;
+	if (closed) {
+		const CGFloat count = std::max<CGFloat>(1, std::round(length / (mark + gap)));
+		period = length / count;
+	} else {
+		// Open edges: n marks with n-1 stretched gaps. Round dots are centred,
+		// so the stroke passed in is already shortened by one dot diameter.
+		const CGFloat span = round ? length : length - mark;
+		const CGFloat count = std::floor(span / (mark + gap));
+		if (count < 1) { layer.lineDashPattern = nil; return; }  // too short: one solid run
+		period = span / count;
+	}
+	layer.lineDashPattern = @[ @(dash), @(std::max<CGFloat>(0.01, period - dash)) ];
+}
+
+// Perimeter of the rounded border box a closed stroke follows (Ramanujan's
+// approximation for each quarter ellipse).
+CGFloat roundedRectPerimeter(CGFloat w, CGFloat h, const CGFloat rx[4], const CGFloat ry[4])
+{
+	CGFloat total = 2 * (w + h);
+	for (int i = 0; i < 4; ++i) {
+		const CGFloat a = rx[i], b = ry[i];
+		if (a <= 0 || b <= 0) continue;
+		const CGFloat quarter = M_PI * (3 * (a + b) - std::sqrt((3 * a + b) * (a + 3 * b))) / 4;
+		total += quarter - a - b;
+	}
+	return total;
+}
+
+void applyEdgeBorders(NSView *view, const gea::embedded::ui::Node &node, CGFloat w, CGFloat h)
+{
+	using namespace gea::embedded::ui;
+	const ComputedStyle &style = node.style;
+	if (!needsEdgeBorders(style) || w <= 0 || h <= 0) {
+		for (int side = 0; side < 4; ++side) dropShapeLayer(view, &kBorderEdgeKeys[side]);
+		return;
+	}
+	CGFloat widths[4];
+	int styles[4];
+	bool uniform = true;
+	for (int side = 0; side < 4; ++side) {
+		widths[side] = std::max(0, computedBorderWidth(style, side));
+		styles[side] = borderSideStyle(style, side);
+		if (styles[side] >= 1 && styles[side] <= 4) styles[side] = 0;  // relief draws flat here
+		if (side > 0 && (widths[side] != widths[0] || styles[side] != styles[0] ||
+		                 borderPaintColor(style, side) != borderPaintColor(style, 0) ||
+		                 borderPaintAlpha(style, side) != borderPaintAlpha(style, 0))) uniform = false;
+	}
+	const ResolvedRadii radii = resolveRadii(node, w, h);
+	bool rounded = false;
+	for (int i = 0; i < 4; ++i) rounded |= radii.rx[i] > 0 && radii.ry[i] > 0;
+	const bool flipped = view.isFlipped;
+	const CGRect bounds = CGRectMake(0, 0, w, h);
+
+	if (uniform && rounded) {
+		// One stroke along the border box, inset by half the width so it stays
+		// inside it (CSS borders paint inside the box).
+		for (int side = 1; side < 4; ++side) dropShapeLayer(view, &kBorderEdgeKeys[side]);
+		if (widths[0] <= 0) { dropShapeLayer(view, &kBorderEdgeKeys[0]); return; }
+		CAShapeLayer *stroke = edgeBorderLayer(view, 0);
+		stroke.frame = bounds;
+		const CGFloat inset = widths[0] * 0.5;
+		CGFloat rx[4], ry[4];
+		for (int i = 0; i < 4; ++i) {
+			rx[i] = std::max<CGFloat>(0, radii.rx[i] - inset);
+			ry[i] = std::max<CGFloat>(0, radii.ry[i] - inset);
+		}
+		const CGRect rect = CGRectInset(bounds, inset, inset);
+		CGPathRef path = createRoundedRectPath(rect, rx, ry, flipped);
+		stroke.path = path;
+		CGPathRelease(path);
+		stroke.fillColor = nil;
+		CGColorRef color = createStyleCGColor(borderPaintColor(style, 0), borderPaintAlpha(style, 0));
+		stroke.strokeColor = color;
+		CGColorRelease(color);
+		stroke.lineWidth = widths[0];
+		if (styles[0] == kBorderStyleDashed || styles[0] == kBorderStyleDotted)
+			applyDashPattern(stroke, styles[0], widths[0], roundedRectPerimeter(rect.size.width, rect.size.height, rx, ry), true);
+		else
+			stroke.lineDashPattern = nil;
+		return;
+	}
+
+	// One straight stroke per side. Top and bottom span the full width; left
+	// and right run between them, so a corner is painted once.
+	const auto layerY = [&](CGFloat cssY) { return flipped ? cssY : h - cssY; };
+	for (int side = 0; side < 4; ++side) {
+		const CGFloat width = widths[side];
+		if (width <= 0) { dropShapeLayer(view, &kBorderEdgeKeys[side]); continue; }
+		CGFloat x0, y0, x1, y1;
+		const CGFloat half = width * 0.5;
+		switch (side) {
+		case 0: x0 = 0; x1 = w; y0 = y1 = half; break;
+		case 2: x0 = 0; x1 = w; y0 = y1 = h - half; break;
+		case 1: x0 = x1 = w - half; y0 = widths[0]; y1 = h - widths[2]; break;
+		default: x0 = x1 = half; y0 = widths[0]; y1 = h - widths[2]; break;
+		}
+		const bool horizontal = side == 0 || side == 2;
+		CGFloat length = horizontal ? x1 - x0 : y1 - y0;
+		if (length <= 0) { dropShapeLayer(view, &kBorderEdgeKeys[side]); continue; }
+		const int lineStyle = styles[side];
+		// Round dots sit inside the edge: shorten the stroke by a dot diameter.
+		if (lineStyle == kBorderStyleDotted && width >= 3 && length > width) {
+			if (horizontal) { x0 += half; x1 -= half; } else { y0 += half; y1 -= half; }
+			length -= width;
+		}
+		CAShapeLayer *stroke = edgeBorderLayer(view, side);
+		stroke.frame = bounds;
+		CGMutablePathRef path = CGPathCreateMutable();
+		CGPathMoveToPoint(path, NULL, x0, layerY(y0));
+		CGPathAddLineToPoint(path, NULL, x1, layerY(y1));
+		stroke.path = path;
+		CGPathRelease(path);
+		stroke.fillColor = nil;
+		CGColorRef color = createStyleCGColor(borderPaintColor(style, side), borderPaintAlpha(style, side));
+		stroke.strokeColor = color;
+		CGColorRelease(color);
+		stroke.lineWidth = width;
+		if (lineStyle == kBorderStyleDashed || lineStyle == kBorderStyleDotted)
+			applyDashPattern(stroke, lineStyle, width, length, false);
+		else {
+			stroke.lineDashPattern = nil;
+			stroke.lineCap = kCALineCapButt;
+		}
 	}
 }
 
@@ -1582,6 +1763,257 @@ void applyBoxShadow(NSView *view, const gea::embedded::ui::Node &node, CGFloat w
 	shadow.shadowOpacity = rare.box_shadow_alpha / 255.0;
 }
 
+// CSS `background-image: radial-gradient(...)`, with `background-size` tiling,
+// `background-position` and `background-repeat` — e.g. a dot field:
+//   background: radial-gradient(circle, #03140a 1px, transparent 1.4px) 0 0 / 14px 14px, #000;
+// The engine has already parsed the layer into RareStyle (stops in permille of
+// the radius, or absolute centi-px with kRadialGradientPxStops) and resolves
+// the placement per layer (StyleValues::backgroundPlacement); this only
+// rasterises it. One tile is drawn with CoreGraphics at the backing scale and
+// cached by its parameters, the tiles are composed into one bitmap for the
+// painting area, and that bitmap is the contents of a sublayer sitting above
+// the background colour (view.layer.backgroundColor) and below the inset
+// shadow, borders and children — the CSS paint order. The composed bitmap is
+// rebuilt only when its key (gradient, placement, area, scale) changes.
+char kBackgroundImageKey;     // CALayer showing the composed background image
+char kBackgroundImageTagKey;  // NSString key of what that layer currently shows
+
+void unpackStyleColor(gea::embedded::ui::style_color_t color, uint8_t alpha, CGFloat out[4])
+{
+	int r, g, b, a;
+	gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
+	out[0] = r / 255.0;
+	out[1] = g / 255.0;
+	out[2] = b / 255.0;
+	out[3] = alpha / 255.0;
+}
+
+CGImageRef createRadialGradientTile(const gea::embedded::ui::RareStyle &r, int tileW, int tileH, CGFloat scale)
+{
+	using namespace gea::embedded::ui;
+	const size_t pw = static_cast<size_t>(std::ceil(tileW * scale));
+	const size_t ph = static_cast<size_t>(std::ceil(tileH * scale));
+	if (pw == 0 || ph == 0 || pw > 8192 || ph > 8192) return nullptr;
+	CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef ctx = CGBitmapContextCreate(nullptr, pw, ph, 8, 0, srgb,
+	                                         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+	if (!ctx) { CGColorSpaceRelease(srgb); return nullptr; }
+
+	// CSS interpolates gradient colours premultiplied (so `#03140a` fading to
+	// `transparent` keeps its hue); CGGradient interpolates straight colour.
+	// Sample the premultiplied ramp and hand CG the unpremultiplied samples.
+	CGFloat from[4], to[4];
+	unpackStyleColor(r.bg_radial_gradient_from_color, r.bg_radial_gradient_from_alpha, from);
+	unpackStyleColor(r.bg_radial_gradient_to_color, r.bg_radial_gradient_to_alpha, to);
+	constexpr int kSamples = 17;
+	CGFloat components[kSamples * 4];
+	CGFloat locations[kSamples];
+	for (int i = 0; i < kSamples; ++i) {
+		const CGFloat t = static_cast<CGFloat>(i) / (kSamples - 1);
+		const CGFloat a = from[3] + (to[3] - from[3]) * t;
+		for (int c = 0; c < 3; ++c) {
+			const CGFloat premultiplied = from[c] * from[3] + (to[c] * to[3] - from[c] * from[3]) * t;
+			components[i * 4 + c] = a > 0 ? std::min<CGFloat>(1, premultiplied / a) : 0;
+		}
+		components[i * 4 + 3] = a;
+		locations[i] = t;
+	}
+	CGGradientRef gradient = CGGradientCreateWithColorComponents(srgb, components, locations, kSamples);
+
+	// Draw in CSS px with y growing downward, so the tile's first row is its top.
+	CGContextScaleCTM(ctx, scale, scale);
+	CGContextTranslateCTM(ctx, 0, tileH);
+	CGContextScaleCTM(ctx, 1, -1);
+	const CGFloat cx = tileW * r.bg_radial_gradient_cx / 1000.0;
+	const CGFloat cy = tileH * r.bg_radial_gradient_cy / 1000.0;
+	CGFloat startRadius, endRadius, aspect;
+	if (r.bg_radial_gradient_units & kRadialGradientPxStops) {
+		// Absolute stops: distances from the centre along the x radius.
+		startRadius = r.bg_radial_gradient_from_stop / 100.0;
+		endRadius = r.bg_radial_gradient_stop / 100.0;
+		aspect = (r.bg_radial_gradient_units & kRadialGradientCircle) || r.bg_radial_gradient_rx <= 0
+		    ? 1.0 : (static_cast<CGFloat>(tileH) * r.bg_radial_gradient_ry) / (static_cast<CGFloat>(tileW) * r.bg_radial_gradient_rx);
+	} else {
+		// Radius-relative stops, radii as the engine rasteriser derives them.
+		const CGFloat radiusX = std::max<CGFloat>(1, tileW * r.bg_radial_gradient_rx / 1000.0);
+		const CGFloat radiusY = std::max<CGFloat>(1, tileH * r.bg_radial_gradient_ry / 1000.0);
+		startRadius = radiusX * std::min<int>(r.bg_radial_gradient_from_stop, r.bg_radial_gradient_stop) / 1000.0;
+		endRadius = radiusX * r.bg_radial_gradient_stop / 1000.0;
+		aspect = radiusY / radiusX;
+	}
+	endRadius = std::max<CGFloat>(endRadius, startRadius + 0.001);
+	CGContextTranslateCTM(ctx, cx, cy);
+	CGContextScaleCTM(ctx, 1, std::max<CGFloat>(aspect, 0.001));
+	CGContextDrawRadialGradient(ctx, gradient, CGPointZero, startRadius, CGPointZero, endRadius,
+	                            kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+	CGGradientRelease(gradient);
+	CGImageRef image = CGBitmapContextCreateImage(ctx);
+	CGContextRelease(ctx);
+	CGColorSpaceRelease(srgb);
+	return image;
+}
+
+// Tiles are shared across views (a dot field and a chart grid reuse theirs
+// every frame); the key is everything the tile's pixels depend on.
+CGImageRef cachedRadialGradientTile(const gea::embedded::ui::RareStyle &r, int tileW, int tileH, CGFloat scale)
+{
+	static NSCache<NSString *, id> *tiles = [] {
+		NSCache *cache = [[NSCache alloc] init];
+		cache.countLimit = 64;
+		return cache;
+	}();
+	NSString *key = [NSString stringWithFormat:@"%x/%u>%x/%u|%u-%u|%u|%d,%d,%d,%d|%dx%d@%.2f",
+	    static_cast<unsigned>(r.bg_radial_gradient_from_color), r.bg_radial_gradient_from_alpha,
+	    static_cast<unsigned>(r.bg_radial_gradient_to_color), r.bg_radial_gradient_to_alpha,
+	    r.bg_radial_gradient_from_stop, r.bg_radial_gradient_stop, r.bg_radial_gradient_units,
+	    r.bg_radial_gradient_cx, r.bg_radial_gradient_cy, r.bg_radial_gradient_rx, r.bg_radial_gradient_ry,
+	    tileW, tileH, scale];
+	id cached = [tiles objectForKey:key];
+	if (cached) return (__bridge CGImageRef)cached;
+	CGImageRef tile = createRadialGradientTile(r, tileW, tileH, scale);
+	if (!tile) return nullptr;
+	[tiles setObject:(__bridge_transfer id)tile forKey:key];
+	return (__bridge CGImageRef)[tiles objectForKey:key];
+}
+
+void dropBackgroundImage(NSView *view)
+{
+	CALayer *layer = objc_getAssociatedObject(view, &kBackgroundImageKey);
+	if (!layer) return;
+	[layer removeFromSuperlayer];
+	objc_setAssociatedObject(view, &kBackgroundImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void applyBackgroundImage(NSView *view, const gea::embedded::ui::Node &node, int w, int h)
+{
+	using namespace gea::embedded::ui;
+	const RareStyle &r = rstyle(node.style);
+	if (!r.bg_radial_gradient || w <= 0 || h <= 0 || [view isKindOfClass:[NSVisualEffectView class]]) {
+		dropBackgroundImage(view);
+		return;
+	}
+	const Tree &tree = Tree::instance();
+	const std::ptrdiff_t index = &node - tree.nodes();
+	const int nodeId = index >= 0 && index < tree.nodeCount() ? static_cast<int>(index) : -1;
+	const int layerIndex = r.bg_radial_gradient_layer;
+	// Everything below is in CSS px relative to the border box, y downward.
+	const BackgroundPlacement p = StyleValues::backgroundPlacement(node.style, nodeId, layerIndex, 0, 0, w, h);
+	int clipX = 0, clipY = 0, clipW = w, clipH = h;
+	const int clip = StyleValues::backgroundClip(node.style, layerIndex);
+	if (clip == 1 || clip == 2) {
+		int inset[4];
+		for (int i = 0; i < 4; ++i)
+			inset[i] = computedBorderWidth(node.style, i) + (clip == 2 ? std::max<int>(0, node.style.padding[i]) : 0);
+		clipX += inset[3]; clipY += inset[0];
+		clipW -= inset[1] + inset[3]; clipH -= inset[0] + inset[2];
+	}
+	if (p.width <= 0 || p.height <= 0 || clipW <= 0 || clipH <= 0) {
+		dropBackgroundImage(view);
+		return;
+	}
+
+	CGFloat scale = view.window.backingScaleFactor;
+	if (scale <= 0) scale = NSScreen.mainScreen.backingScaleFactor;
+	if (scale <= 0) scale = 2;
+
+	CALayer *layer = objc_getAssociatedObject(view, &kBackgroundImageKey);
+	if (!layer) {
+		layer = [CALayer layer];
+		layer.actions = @{
+			@"contents" : [NSNull null],
+			@"bounds" : [NSNull null],
+			@"position" : [NSNull null],
+			@"frame" : [NSNull null],
+			@"transform" : [NSNull null],
+			@"hidden" : [NSNull null],
+		};
+		layer.contentsGravity = kCAGravityResize;
+		objc_setAssociatedObject(view, &kBackgroundImageKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	// Above a shape layer that paints the background colour (applyCornerRadius'
+	// blurred path), else the bottom-most sublayer: under the inset shadow,
+	// the border strokes and every child view.
+	CALayer *fill = objc_getAssociatedObject(view, &kShapeFillKey);
+	const bool fillBelow = fill && fill.superlayer == view.layer;
+	NSArray<CALayer *> *sublayers = view.layer.sublayers;
+	const NSUInteger want = fillBelow ? [sublayers indexOfObject:fill] + 1 : 0;
+	if (layer.superlayer != view.layer || want >= sublayers.count || sublayers[want] != layer) {
+		[layer removeFromSuperlayer];
+		if (fillBelow) [view.layer insertSublayer:layer above:fill];
+		else [view.layer insertSublayer:layer atIndex:0];
+	}
+	const bool flipped = view.isFlipped;
+	layer.frame = CGRectMake(clipX, flipped ? clipY : h - clipY - clipH, clipW, clipH);
+	layer.contentsScale = scale;
+	// The bitmap's first row is the area's top. A layer whose ancestors flip
+	// geometry renders its contents flipped; undo that so the top stays up.
+	layer.affineTransform = layer.contentsAreFlipped ? CGAffineTransformMakeScale(1, -1) : CGAffineTransformIdentity;
+
+	NSString *tag = [NSString stringWithFormat:@"%x/%u>%x/%u|%u-%u|%u|%d,%d,%d,%d|tile %d,%d %dx%d r%d,%d area %d,%d %dx%d|clip %d,%d %dx%d@%.2f",
+	    static_cast<unsigned>(r.bg_radial_gradient_from_color), r.bg_radial_gradient_from_alpha,
+	    static_cast<unsigned>(r.bg_radial_gradient_to_color), r.bg_radial_gradient_to_alpha,
+	    r.bg_radial_gradient_from_stop, r.bg_radial_gradient_stop, r.bg_radial_gradient_units,
+	    r.bg_radial_gradient_cx, r.bg_radial_gradient_cy, r.bg_radial_gradient_rx, r.bg_radial_gradient_ry,
+	    p.x, p.y, p.width, p.height, p.repeatX, p.repeatY, p.areaX, p.areaY, p.areaWidth, p.areaHeight,
+	    clipX, clipY, clipW, clipH, scale];
+	if ([tag isEqualToString:objc_getAssociatedObject(layer, &kBackgroundImageTagKey)]) return;
+
+	CGImageRef tile = cachedRadialGradientTile(r, p.width, p.height, scale);
+	const size_t pw = static_cast<size_t>(std::ceil(clipW * scale));
+	const size_t ph = static_cast<size_t>(std::ceil(clipH * scale));
+	CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef ctx = tile && pw <= 16384 && ph <= 16384
+	    ? CGBitmapContextCreate(nullptr, pw, ph, 8, 0, srgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+	    : nullptr;
+	CGColorSpaceRelease(srgb);
+	if (!ctx) {
+		layer.contents = nil;
+		objc_setAssociatedObject(layer, &kBackgroundImageTagKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		return;
+	}
+	CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+	CGContextScaleCTM(ctx, scale, scale);
+	// CSS coordinates of the painting area: y downward, origin at the clip box.
+	CGContextTranslateCTM(ctx, 0, clipH);
+	CGContextScaleCTM(ctx, 1, -1);
+	CGContextTranslateCTM(ctx, -clipX, -clipY);
+
+	// Tile placement per axis, as the engine's display list records it
+	// (view.cpp recordPlacedBackgrounds): repeat / round tile from the
+	// positioned image outward, no-repeat paints once, space spreads whole tiles.
+	struct Axis { double start, step; int count; };
+	auto axis = [](int position, int size, int mode, int area, int areaSize, int clipStart, int clipSize) -> Axis {
+		if (mode == 1) return {static_cast<double>(position), static_cast<double>(size), 1};
+		if (mode == 3) {
+			const int count = areaSize / size;
+			if (count < 2) return {static_cast<double>(position), static_cast<double>(size), 1};
+			return {static_cast<double>(area), static_cast<double>(areaSize - size) / (count - 1), count};
+		}
+		const int start = position + static_cast<int>(std::floor(static_cast<double>(clipStart - position) / size)) * size;
+		return {static_cast<double>(start), static_cast<double>(size), (clipStart + clipSize - start + size - 1) / size};
+	};
+	const Axis ax = axis(p.x, p.width, p.repeatX, p.areaX, p.areaWidth, clipX, clipW);
+	const Axis ay = axis(p.y, p.height, p.repeatY, p.areaY, p.areaHeight, clipY, clipH);
+	for (int row = 0; row < ay.count; ++row) {
+		for (int col = 0; col < ax.count; ++col) {
+			const double tx = ax.start + col * ax.step, ty = ay.start + row * ay.step;
+			if (tx >= clipX + clipW || ty >= clipY + clipH || tx + p.width <= clipX || ty + p.height <= clipY) continue;
+			// The tile bitmap is top-row-first; the CTM is y-down, so flip it
+			// back locally to draw it upright.
+			CGContextSaveGState(ctx);
+			CGContextTranslateCTM(ctx, tx, ty + p.height);
+			CGContextScaleCTM(ctx, 1, -1);
+			CGContextDrawImage(ctx, CGRectMake(0, 0, p.width, p.height), tile);
+			CGContextRestoreGState(ctx);
+		}
+	}
+	CGImageRef composed = CGBitmapContextCreateImage(ctx);
+	CGContextRelease(ctx);
+	layer.contents = (__bridge id)composed;
+	CGImageRelease(composed);
+	objc_setAssociatedObject(layer, &kBackgroundImageTagKey, tag, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
                     int parentAbsX, int parentAbsY, int parentHeight)
 {
@@ -1632,7 +2064,8 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 	view.hidden = (node.style.display == 1 || node.style.visibility != 0);
 
 	// Border (border_alpha carries the CSS alpha, same as bg_alpha above).
-	if (node.style.border_width > 0) {
+	// Dashed/dotted and per-side borders are drawn by applyEdgeBorders below.
+	if (node.style.border_width > 0 && !needsEdgeBorders(node.style)) {
 		view.layer.borderWidth = node.style.border_width;
 		CGColor *bc = gea::macos::nativeToCGColor(node.style.border_color);
 		if (node.style.border_alpha != 255) {
@@ -1653,7 +2086,9 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 	// both are set above.
 	const bool nodeIsBlurred = gea::embedded::ui::rstyle(node.style).filter_blur_radius > 0;
 	applyCornerRadius(view, node, w, h, nodeIsBlurred);
+	applyEdgeBorders(view, node, w, h);
 	applyBoxShadow(view, node, w, h);
+	applyBackgroundImage(view, node, w, h);
 
 	// Rotation. transform_rotate is stored as TENTHS of degrees (see
 	// style.cpp's numericRotateTenths — `degrees * 10`). CSS rotate is
@@ -1713,6 +2148,19 @@ NSMutableDictionary *textAttributes(NSFont *font, NSColor *color, int textDecora
 	return attrs;
 }
 
+// The string a text node draws: its authored text with CSS text-transform and
+// white-space collapsing applied by the engine's own TextRenderer::prepareText,
+// which is exactly what the measurement hook was handed. Node::text stays the
+// authored string.
+NSString *displayText(const gea::embedded::ui::Node &node)
+{
+	if (node.text.empty()) return @"";
+	std::string storage;
+	const char *text = gea::embedded::ui::TextRenderer::prepareText(node.text.c_str(), node.style.text_transform,
+	                                                                node.style.white_space, storage);
+	return [NSString stringWithUTF8String:text ? text : ""] ?: @"";
+}
+
 bool attributedStringHasTextDecoration(NSAttributedString *value)
 {
 	if (!value || value.length == 0) return false;
@@ -1722,7 +2170,8 @@ bool attributedStringHasTextDecoration(NSAttributedString *value)
 
 void applyTextProps(NSTextField *tf, const gea::embedded::ui::Node &node, int nodeId)
 {
-	NSString *raw = [NSString stringWithUTF8String:(node.text.empty() ? "" : node.text.c_str())];
+	NSString *raw = displayText(node);
+	const CGFloat kern = gea::macos::letterSpacingKern(node.style.letter_spacing);
 	NSFont *font = gea::macos::fontForId(node.style.font_id, node.style.font_size, node.style.font_weight, node.style.font_stretch);
 	NSColor *color = gea::macos::nativeToNSColor(node.style.text_color);
 	GeaTextCell *cell = (GeaTextCell *)tf.cell;
@@ -1744,7 +2193,29 @@ void applyTextProps(NSTextField *tf, const gea::embedded::ui::Node &node, int no
 	NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
 	const CGFloat contentWidth = node.layout.width - cell.contentInsets.left - cell.contentInsets.right;
 	const CGFloat availableWidth = node.layout.width > 0 ? std::max<CGFloat>(0, contentWidth) : CGFLOAT_MAX;
-	paragraph.lineBreakMode = gea::macos::lineBreakModeForText(raw, font, availableWidth);
+	// `white-space: nowrap` keeps the text on one line; with `text-overflow:
+	// ellipsis` AppKit cuts it with "…" where it meets the box's edge, as a
+	// browser does. Either may sit on the text itself or on the element that
+	// holds it (a `<div class>` whose only child is the text).
+	const auto &textTree = gea::embedded::ui::Tree::instance();
+	const gea::embedded::ui::Node *holder = node.parent >= 0 ? &textTree.node(node.parent) : nullptr;
+	const bool noWrap = node.style.white_space == 1 || (holder && holder->style.white_space == 1);
+	const bool ellipsis = noWrap && (node.style.text_overflow == 1 || (holder && holder->style.text_overflow == 1));
+	paragraph.lineBreakMode = ellipsis ? NSLineBreakByTruncatingTail
+	                          : noWrap ? NSLineBreakByClipping
+	                                   : gea::macos::lineBreakModeForText(raw, font, availableWidth, kern);
+	tf.cell.wraps = !noWrap;
+	tf.cell.truncatesLastVisibleLine = ellipsis;
+	tf.lineBreakMode = paragraph.lineBreakMode;
+	// A nowrap line keeps its full width in layout and overflows the element
+	// holding it; the ellipsis belongs at that element's content edge, so the
+	// field ends there (applyViewStyle already placed it at layout width).
+	if (ellipsis && holder && node.style.text_overflow != 1) {
+		const int holderRight = holder->layout.x + holder->layout.width - holder->style.padding[1] -
+		                        gea::embedded::ui::computedBorderWidth(holder->style, 1);
+		const CGFloat fitted = std::max(0, std::min<int>(node.layout.width, holderRight - node.layout.x));
+		if (tf.frame.size.width != fitted) [tf setFrameSize:NSMakeSize(fitted, tf.frame.size.height)];
+	}
 	paragraph.alignment = alignment;
 	if (node.style.line_height > 0) {
 		paragraph.minimumLineHeight = node.style.line_height;
@@ -1754,6 +2225,19 @@ void applyTextProps(NSTextField *tf, const gea::embedded::ui::Node &node, int no
 	                                            color,
 	                                            node.style.text_decoration);
 	attrs[NSParagraphStyleAttributeName] = paragraph;
+	// A fixed line height taller than the font: AppKit sets the baseline at the
+	// bottom of the line (all the extra space above the glyphs), CSS splits it
+	// as half-leading above and below -- as the engine's own text layout does.
+	// Raise each line by that half so text sits centred in its line box.
+	if (node.style.line_height > 0) {
+		NSFont *drawn = attrs[NSFontAttributeName];
+		const CGFloat content = drawn.ascender - drawn.descender + drawn.leading;
+		const CGFloat halfLeading = (node.style.line_height - content) / 2;
+		if (halfLeading > 0) attrs[NSBaselineOffsetAttributeName] = @(halfLeading);
+	}
+	// CSS letter-spacing: the same kern the measurement hook applied, so the
+	// drawn run is exactly as wide as the box layout gave it.
+	if (kern != 0) attrs[NSKernAttributeName] = @(kern);
 	NSAttributedString *attributed = [[NSAttributedString alloc] initWithString:raw attributes:attrs];
 	if (![tf.attributedStringValue isEqualToAttributedString:attributed]) {
 		tf.attributedStringValue = attributed;
@@ -2057,7 +2541,7 @@ void applyButtonProps(NSButton *btn, const gea::embedded::ui::Node &node, int no
 	for (int child = node.first_child; child >= 0; child = tree.node(child).next_sibling) {
 		const Node &cn = tree.node(child);
 		if (cn.type == NodeType::Text && !cn.text.empty()) {
-			title = [NSString stringWithUTF8String:cn.text.c_str()];
+			title = displayText(cn);
 			break;
 		}
 	}
@@ -2076,7 +2560,7 @@ void applyButtonProps(NSButton *btn, const gea::embedded::ui::Node &node, int no
 			stack.pop_back();
 			const Node &cn = tree.node(id);
 			if (cn.type == NodeType::Text && !cn.text.empty()) {
-				[parts addObject:[NSString stringWithUTF8String:cn.text.c_str()] ?: @""];
+				[parts addObject:displayText(cn)];
 			}
 			std::vector<int> children;
 			for (int child = cn.first_child; child >= 0; child = tree.node(child).next_sibling) children.push_back(child);
@@ -2099,11 +2583,12 @@ void applyButtonProps(NSButton *btn, const gea::embedded::ui::Node &node, int no
 		                                            : [NSColor labelColor];
 		NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
 		paragraph.alignment = NSTextAlignmentCenter;
-		NSDictionary *attrs = @{
+		NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithDictionary:@{
 			NSFontAttributeName: font ?: [NSFont systemFontOfSize:[NSFont systemFontSize]],
 			NSForegroundColorAttributeName: color,
 			NSParagraphStyleAttributeName: paragraph,
-		};
+		}];
+		if (node.style.letter_spacing != 0) attrs[NSKernAttributeName] = @(gea::macos::letterSpacingKern(node.style.letter_spacing));
 		NSAttributedString *attributed = [[NSAttributedString alloc] initWithString:title attributes:attrs];
 		if (![btn.attributedTitle isEqualToAttributedString:attributed]) btn.attributedTitle = attributed;
 	} else {
@@ -2395,7 +2880,7 @@ void appendInlineRuns(NSMutableAttributedString *out, int nodeId,
 	const Node &node = tree.node(nodeId);
 	if (node.type == NodeType::Text) {
 		if (node.text.empty()) return;
-		NSString *str = [NSString stringWithUTF8String:node.text.c_str()] ?: @"";
+		NSString *str = displayText(node);
 		NSColor *col = parentColor;
 		NSFont *font = parentFont;
 		// Text node style is already resolved by the framework's CSS cascade
@@ -2408,6 +2893,7 @@ void appendInlineRuns(NSMutableAttributedString *out, int nodeId,
 		NSFont *resolved = gea::macos::fontForId(node.style.font_id, node.style.font_size, node.style.font_weight, node.style.font_stretch);
 		if (resolved) font = resolved;
 		NSMutableDictionary *attrs = textAttributes(font, col, node.style.text_decoration);
+		if (node.style.letter_spacing != 0) attrs[NSKernAttributeName] = @(gea::macos::letterSpacingKern(node.style.letter_spacing));
 		[out appendAttributedString:[[NSAttributedString alloc] initWithString:str attributes:attrs]];
 		return;
 	}
@@ -2498,6 +2984,9 @@ void syncRecursive(int nodeId, NSView *parent, int parentAbsX, int parentAbsY, i
 	if (nodeId < 0 || nodeId >= tree.nodeCount()) return;
 	const Node &node = tree.node(nodeId);
 	if (isStructuralNodeType(node.type)) return;
+	// A `<window>` subtree renders into its own NSWindow (macos_windows.mm),
+	// never inline; left unvisited, any view it had here is swept.
+	if (isDetachedRoot(node)) return;
 
 	NSNumber *key = @(nodeId);
 	[unseen removeObject:key];
@@ -2567,6 +3056,81 @@ MacosRenderer &MacosRenderer::instance()
 }
 
 namespace {
+const char *wheelPhaseName(NSEventPhase phase)
+{
+	if (phase & NSEventPhaseMayBegin) return "mayBegin";
+	if (phase & NSEventPhaseBegan) return "began";
+	if (phase & (NSEventPhaseChanged | NSEventPhaseStationary)) return "changed";
+	if (phase & NSEventPhaseEnded) return "ended";
+	if (phase & NSEventPhaseCancelled) return "cancelled";
+	return "";
+}
+// The node a trackpad gesture began over. Like browsers' wheel-transaction
+// latching, every later event of that gesture (and its momentum tail) targets
+// it even after the content scrolled a different row under the pointer.
+gea::framework::events::EventTarget g_wheelLatch;
+}  // namespace
+
+bool dispatchWheelEvent(NSEvent *event, NSWindow *window, CGPoint locationInWindow)
+{
+	using gea::framework::events::PointerEvent;
+	using gea::framework::events::PointerEventType;
+	auto &tree = gea::embedded::ui::Tree::instance();
+	// No `wheel` listener anywhere: AppKit's own scrolling, untouched.
+	if (!event || event.type != NSEventTypeScrollWheel || !tree.hasListenersForType("wheel")) return false;
+	NSView *content = window.contentView;
+	if (!content) return false;
+	NSView *frame = content.superview;
+	NSView *hit = [content hitTest:frame ? [frame convertPoint:locationInWindow fromView:nil] : NSPoint(locationInWindow)];
+	// Tree coordinates come from the Gea root that owns the hit view, exactly
+	// as GeaRootClickBridge computes them for presses.
+	NSView *root = nil;
+	GeaRootClickBridge *bridge = nil;
+	for (NSView *v = hit; v; v = v.superview) {
+		if ((bridge = objc_getAssociatedObject(v, "gea.root_click_bridge"))) { root = v; break; }
+	}
+	if (!root) return false;
+	const NSPoint inRoot = [root convertPoint:locationInWindow fromView:nil];
+	const int x = static_cast<int>(std::lround(inRoot.x)) + bridge.originX;
+	const int y = static_cast<int>(std::lround(root.bounds.size.height - inRoot.y)) + bridge.originY;
+
+	const NSEventPhase phase = event.phase;
+	const NSEventPhase momentum = event.momentumPhase;
+	int target = nodeIdForView(hit);
+	if (phase & (NSEventPhaseMayBegin | NSEventPhaseBegan)) {
+		g_wheelLatch = gea::framework::events::EventTarget(target);
+	} else if ((phase != NSEventPhaseNone || momentum != NSEventPhaseNone) && g_wheelLatch.valid()) {
+		target = g_wheelLatch.id();
+	}
+	if (target < 0 || target >= tree.nodeCount()) return false;
+
+	PointerEvent ev{};
+	ev.type = PointerEventType::Wheel;
+	ev.targetId = target;
+	ev.x = ev.clientX = ev.pageX = ev.screenX = x;
+	ev.y = ev.clientY = ev.pageY = ev.screenY = y;
+	// AppKit reports how the CONTENT moves (positive scrollingDeltaY = content
+	// moves down); the web reports where the VIEWPORT goes (positive deltaY =
+	// scroll toward what is below). Invert, as Safari and Chrome do. A notched
+	// mouse wheel reports lines; NSScrollView's default line is 10pt.
+	const double scale = event.hasPreciseScrollingDeltas ? 1.0 : 10.0;
+	ev.deltaX = -event.scrollingDeltaX * scale;
+	ev.deltaY = -event.scrollingDeltaY * scale;
+	ev.deltaMode = 0;
+	ev.wheelPhase = wheelPhaseName(phase);
+	ev.momentumPhase = wheelPhaseName(momentum);
+	const NSEventModifierFlags flags = event.modifierFlags;
+	ev.altKey = (flags & NSEventModifierFlagOption) != 0;
+	ev.ctrlKey = (flags & NSEventModifierFlagControl) != 0;
+	ev.metaKey = (flags & NSEventModifierFlagCommand) != 0;
+	ev.shiftKey = (flags & NSEventModifierFlagShift) != 0;
+	ev.bubbles = true;
+	ev.cancelable = true;
+	tree.dispatchEvent(ev);
+	return static_cast<bool>(ev.defaultPrevented);
+}
+
+namespace {
 // Install the centralized press/click handler on a root container once.
 // Idempotent via an associated object so repeated sync passes don't stack
 // recognizers. The tree origin is refreshed on every pass: a pane's layout
@@ -2591,6 +3155,39 @@ void ensureRootClickBridge(NSView *parentForRoot, int originX, int originY)
 		gr.delegate = bridge;
 		[parentForRoot addGestureRecognizer:gr];
 	}
+	// One app-wide scroll monitor delivers `wheel` before AppKit routes the
+	// event to the view under the pointer (and up to its NSScrollView). A
+	// listener's preventDefault() drops the event; otherwise it continues
+	// unchanged, so native scrolling and momentum are untouched.
+	//
+	// A trackpad gesture's `began` event is held back until the gesture's first
+	// moving event, as browsers decide a wheel transaction on its first event:
+	// AppKit latches the whole gesture to the scroll view that sees `began`, so
+	// a listener that calls preventDefault() as soon as it can tell the swipe is
+	// its own (a row sliding sideways) would otherwise still have the list
+	// scrolling under it. When that first moving event is not prevented, the
+	// held `began` is delivered first and scrolling proceeds untouched.
+	static NSEvent *heldBegan = nil;
+	static id wheelMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+	                                                              handler:^NSEvent *(NSEvent *event) {
+		const bool prevented = dispatchWheelEvent(event, event.window, event.locationInWindow);
+		const NSEventPhase phase = event.phase;
+		if (phase & NSEventPhaseBegan) {
+			heldBegan = nil;
+			if (prevented) return nil;
+			if (!gea::embedded::ui::Tree::instance().hasListenersForType("wheel")) return event;
+			heldBegan = event;
+			return nil;
+		}
+		NSEvent *held = heldBegan;
+		heldBegan = nil;
+		if (prevented) return nil;
+		// Local monitors run as events are dequeued; sending the held event to
+		// its window directly does not come back through this monitor.
+		if (held && phase != NSEventPhaseNone) [held.window sendEvent:held];
+		return event;
+	}];
+	(void)wheelMonitor;
 	bridge.originX = originX;
 	bridge.originY = originY;
 }
@@ -2662,6 +3259,71 @@ void MacosRenderer::syncPanes(NSArray *paneViews, const int *rootNodeIds)
 	}
 }
 
+void MacosRenderer::syncRoots(const SyncRoot *roots, unsigned long count)
+{
+	const GeaSyncDepthScope syncScope;
+	using namespace gea::embedded::ui;
+	Tree &tree = Tree::instance();
+	NSMutableSet<NSNumber *> *unseen = [NSMutableSet setWithArray:[nodeIdToView() allKeys]];
+	std::vector<int> kept;
+	for (unsigned long i = 0; i < count; i++) {
+		const SyncRoot &root = roots[i];
+		NSView *view = root.view;
+		if (!view || root.node < 0 || root.node >= tree.nodeCount()) continue;
+		if (root.keep) {
+			kept.push_back(root.node);
+			continue;
+		}
+		if (root.focusRoot >= 0) {
+			GeaNativeBinding *binding = objc_getAssociatedObject(view, "gea.focus_root_binding");
+			if (!binding || !gea::framework::identity::current(root.focusRoot, binding->owner) || binding->nodeId != root.focusRoot) {
+				geaClearFocusedView(view);
+				objc_setAssociatedObject(view, "gea.focus_root_binding", [[GeaNativeBinding alloc] initWithNode:root.focusRoot],
+				                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+			}
+		}
+		ensureRootClickBridge(view, root.originX, root.originY);
+		syncRecursive(root.node, view, root.originX, root.originY, static_cast<int>(view.bounds.size.height), unseen);
+	}
+	// A kept root's views were not visited; they are not gone.
+	if (!kept.empty()) {
+		NSMutableArray<NSNumber *> *stillThere = [NSMutableArray array];
+		for (NSNumber *key in unseen) {
+			const int nodeId = key.intValue;
+			for (int id = nodeId, left = tree.nodeCount(); left > 0 && id >= 0 && id < tree.nodeCount(); --left, id = tree.node(id).parent) {
+				if (std::find(kept.begin(), kept.end(), id) != kept.end()) {
+					[stillThere addObject:key];
+					break;
+				}
+			}
+		}
+		for (NSNumber *key in stillThere) [unseen removeObject:key];
+	}
+	for (NSNumber *gone in unseen) {
+		NSView *v = nodeIdToView()[gone];
+		geaRetireNativeView(v);
+		[v removeFromSuperview];
+		[nodeIdToView() removeObjectForKey:gone];
+	}
+}
+
+int nodeAtWindowPoint(NSWindow *window, CGPoint locationInWindow, int *treeX, int *treeY)
+{
+	NSView *content = window.contentView;
+	if (!content) return -1;
+	NSView *frame = content.superview;
+	NSView *hit = [content hitTest:frame ? [frame convertPoint:locationInWindow fromView:nil] : NSPoint(locationInWindow)];
+	for (NSView *v = hit; v; v = v.superview) {
+		GeaRootClickBridge *bridge = objc_getAssociatedObject(v, "gea.root_click_bridge");
+		if (!bridge) continue;
+		const NSPoint inRoot = [v convertPoint:locationInWindow fromView:nil];
+		if (treeX) *treeX = static_cast<int>(std::lround(inRoot.x)) + bridge.originX;
+		if (treeY) *treeY = static_cast<int>(std::lround(v.bounds.size.height - inRoot.y)) + bridge.originY;
+		return nodeIdForView(hit);
+	}
+	return -1;
+}
+
 void MacosRenderer::teardown()
 {
 	for (NSView *v in [nodeIdToView() allValues]) {
@@ -2670,6 +3332,10 @@ void MacosRenderer::teardown()
 	}
 	[nodeIdToView() removeAllObjects];
 }
+
+// macos_windows.mm defines the real one; renderer-only builds (the native
+// harness tests) have no hosted windows to focus.
+extern "C" __attribute__((weak)) bool gea_macos_focus_hosted_window(int) { return false; }
 
 void nativeRootFocusChanged(NSView*view,bool focused,int node){
  if(!focused){geaNativeFocusEnded(view);return;}
@@ -2683,6 +3349,9 @@ void nativeRootFocusChanged(NSView*view,bool focused,int node){
 static gea::embedded::ui::NativeFocusResult requestFocusNode(gea::embedded::ui::NodeHandle node,bool focus){
  using namespace gea::embedded::ui;
  if(![NSThread isMainThread]||!node.valid()||!node.isConnected())return NativeFocusResult::refused;
+ // `el.focus()` on a `<window>` brings its window to the front, as
+ // window.focus() does in a browser. It never becomes the active input.
+ if(Tree::instance().isDetachedRoot(node.id())){if(focus)gea_macos_focus_hosted_window(node.id());return NativeFocusResult::refused;}
  if(!focus){if(!geaFocused.node.valid()||geaFocused.node.identity()!=node.identity())return NativeFocusResult::accepted;NSView*view=geaFocused.view;if(!geaOwnsResponder(view)){geaNativeFocusEnded(view);return NativeFocusResult::accepted;}const BOOL accepted=[view.window makeFirstResponder:nil];if(accepted)geaNativeFocusEnded(view);return accepted?NativeFocusResult::accepted:NativeFocusResult::refused;}
  NSView*view=nodeIdToView()[@(node.id())];if(!view||!geaViewBindingCurrent(view,node.id())||!geaControlAdmitted(view,node.id()))return NativeFocusResult::refused;
  NSView*responder=view;

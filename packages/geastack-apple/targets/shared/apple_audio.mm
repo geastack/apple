@@ -265,6 +265,11 @@ public:
 	double currentTime()
 	{
 		ensureSetup();
+		return engineClock();
+	}
+
+	double engineClock() const
+	{
 		if (!running_.load(std::memory_order_relaxed)) return steadySeconds();
 		const double rate = sampleRate_.load(std::memory_order_relaxed);
 		const std::int64_t frames =
@@ -434,7 +439,12 @@ public:
 	}
 
 	// ---- sample playback ----------------------------------------------------
-	bool playFile(const std::string &path)
+	// One file at a time on filePlayer_. A play or seek schedules the segment
+	// [start, length) and bumps fileGeneration_ first, so the completion
+	// handler of the segment it stops (AVAudioPlayerNode fires it on stop as
+	// well as at the end) sees a stale generation and is ignored. The handler
+	// runs on an AVFoundation thread and touches only atomics.
+	bool playFileFrom(const std::string &path, double seconds)
 	{
 		ensureSetup();
 		if (path.empty()) return false;
@@ -447,14 +457,86 @@ public:
 			NSError *error = nil;
 			AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:&error];
 			if (file == nil) return false;
+			const double rate = file.processingFormat.sampleRate;
+			const std::int64_t frames = static_cast<std::int64_t>(file.length);
+			if (!(rate > 0.0)) return false;
+			const std::uint64_t generation = fileGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+			fileFinished_.store(false, std::memory_order_release);
 			if (filePlayer_ != nil) [filePlayer_ stop];
+			filePlaying_ = false;
 			if (!ensurePlayerLocked(filePlayer_, filePlayerFormat_, file.processingFormat)) return false;
-			[filePlayer_ scheduleFile:file atTime:nil completionHandler:nil];
+			std::int64_t start = std::isfinite(seconds) && seconds > 0.0
+			                         ? static_cast<std::int64_t>(std::llround(seconds * rate))
+			                         : 0;
+			start = std::min(start, frames);
+			file_ = file;
+			fileRate_ = rate;
+			fileFrames_ = frames;
+			fileStartFrame_ = start;
+			fileHeld_ = static_cast<double>(start) / rate;
+			if (start >= frames) {
+				fileHeld_ = static_cast<double>(frames) / rate;
+				fileFinished_.store(true, std::memory_order_release);
+				return true;
+			}
+			Engine *self = this;
+			[filePlayer_ scheduleSegment:file
+			               startingFrame:static_cast<AVAudioFramePosition>(start)
+			                  frameCount:static_cast<AVAudioFrameCount>(frames - start)
+			                      atTime:nil
+			      completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+			           completionHandler:^(AVAudioPlayerNodeCompletionCallbackType) {
+				           if (self->fileGeneration_.load(std::memory_order_acquire) == generation)
+					           self->fileFinished_.store(true, std::memory_order_release);
+			           }];
+			fileClockStart_ = engineClock();
 			[filePlayer_ play];
+			filePlaying_ = true;
 			return true;
 		} @catch (NSException *exception) {
 			(void)exception;
 			return false;
+		}
+	}
+
+	bool playFile(const std::string &path) { return playFileFrom(path, 0.0); }
+
+	double playbackPosition()
+	{
+		std::lock_guard<std::mutex> guard(graphMutex_);
+		return filePositionLocked();
+	}
+
+	bool playbackFinished()
+	{
+		std::lock_guard<std::mutex> guard(graphMutex_);
+		if (fileFinished_.load(std::memory_order_acquire)) return true;
+		// The render clock reaching the end counts too: it does not depend on
+		// the played-back callback, which manual rendering may never deliver.
+		if (filePlaying_ && fileRate_ > 0.0 &&
+		    filePositionLocked() >= static_cast<double>(fileFrames_) / fileRate_) {
+			fileFinished_.store(true, std::memory_order_release);
+			return true;
+		}
+		return false;
+	}
+
+	double playbackDuration(const std::string &path) const
+	{
+		const double unknown = std::numeric_limits<double>::quiet_NaN();
+		if (path.empty()) return unknown;
+		NSURL *url = resolveURL(path);
+		if (url == nil) return unknown;
+		@try {
+			NSError *error = nil;
+			AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:&error];
+			if (file == nil) return unknown;
+			const double rate = file.processingFormat.sampleRate;
+			if (!(rate > 0.0)) return unknown;
+			return static_cast<double>(file.length) / rate;
+		} @catch (NSException *exception) {
+			(void)exception;
+			return unknown;
 		}
 	}
 
@@ -545,6 +627,10 @@ public:
 		streams_.clear();
 		std::lock_guard<std::mutex> guard(graphMutex_);
 		flushStreamBuffersLocked();
+		if (filePlaying_) fileHeld_ = filePositionLocked();
+		filePlaying_ = false;
+		fileGeneration_.fetch_add(1, std::memory_order_acq_rel);
+		fileFinished_.store(false, std::memory_order_release);
 		@try {
 			if (filePlayer_ != nil) [filePlayer_ stop];
 			if (pcmPlayer_ != nil) [pcmPlayer_ stop];
@@ -1061,6 +1147,23 @@ private:
 		}
 	}
 
+	// Seconds into the current file: the segment's start plus the engine
+	// render clock (AudioContext.currentTime's timebase: frames the graph has
+	// rendered, a steady clock while it is not running) since play. The player
+	// node's own lastRenderTime/playerTimeForNodeTime is not used: a player
+	// restarted after stop() anchors its player time to the stale render time
+	// of its last pull, which read hundreds of ms ahead in the offline tests.
+	// Clamped to the file.
+	double filePositionLocked() const
+	{
+		if (file_ == nil || !(fileRate_ > 0.0)) return 0.0;
+		const double length = static_cast<double>(fileFrames_) / fileRate_;
+		if (fileFinished_.load(std::memory_order_acquire)) return length;
+		if (!filePlaying_) return fileHeld_;
+		const double played = std::max(0.0, engineClock() - fileClockStart_);
+		return std::min(length, static_cast<double>(fileStartFrame_) / fileRate_ + played);
+	}
+
 	bool ensurePlayerLocked(AVAudioPlayerNode *__strong &player, AVAudioFormat *__strong &current,
 	                        AVAudioFormat *wanted)
 	{
@@ -1207,6 +1310,15 @@ private:
 	AVAudioPCMBuffer *manualBuffer_ = nil;
 	AVAudioPlayerNode *filePlayer_ = nil;
 	AVAudioFormat *filePlayerFormat_ = nil;
+	AVAudioFile *file_ = nil;
+	double fileRate_ = 0.0;
+	std::int64_t fileFrames_ = 0;
+	std::int64_t fileStartFrame_ = 0;
+	double fileHeld_ = 0.0;
+	double fileClockStart_ = 0.0;
+	bool filePlaying_ = false;
+	std::atomic<std::uint64_t> fileGeneration_{0};
+	std::atomic<bool> fileFinished_{false};
 	AVAudioPlayerNode *pcmPlayer_ = nil;
 	AVAudioFormat *pcmPlayerFormat_ = nil;
 	PcmStreamMixer streams_;
@@ -1301,6 +1413,13 @@ int AudioSystem::volume() { return Engine::instance().volume(); }
 void AudioSystem::setVolume(int volume_percent) { Engine::instance().setVolume(volume_percent); }
 
 bool AudioSystem::playFile(const std::string &path) { return Engine::instance().playFile(path); }
+bool AudioSystem::playFileFrom(const std::string &path, double seconds)
+{
+	return Engine::instance().playFileFrom(path, seconds);
+}
+double AudioSystem::playbackPosition() { return Engine::instance().playbackPosition(); }
+double AudioSystem::playbackDuration(const std::string &path) { return Engine::instance().playbackDuration(path); }
+bool AudioSystem::playbackFinished() { return Engine::instance().playbackFinished(); }
 
 bool AudioSystem::playPcm(const std::int16_t *samples, std::size_t sample_count, int sample_rate, int channels)
 {
