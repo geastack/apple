@@ -86,7 +86,11 @@ run uncapped. Both are scheduled on `NSRunLoopCommonModes` so the loop keeps
 firing during live window-resize and other event-tracking modes. The window
 config is `macos.json` in the app folder overlaid with
 `gea.targets.macos.window` from its `package.json` (`width`, `height`,
-`vsync`, `fullscreen`, ...), bundled as `Resources/window.json`. Each tick:
+`vsync`, `fullscreen`, ...), bundled as `Resources/window.json` together
+with the app's `cssDevicePixelRatio` (`gea.targets.macos.cssDevicePixelRatio`,
+else `gea.cssDevicePixelRatio`): points per CSS px, as on the boards. The
+window's `width` and `height` are points; pointer `clientX`/`clientY` reach
+listeners in CSS px. Each tick:
 
 1. `Application::frame(timestampMs)` lets the app update state
 2. Force `style.width/height` on the mounted root to the current window
@@ -94,6 +98,127 @@ config is `macos.json` in the app folder overlaid with
    viewport track resize automatically
 3. `Tree::computeLayout(root, w, h)`
 4. `MacosRenderer::sync(rootView, root)`
+
+## Windows (`<window>`)
+
+A `<window>` element anywhere in the tree is its own titled, resizable
+NSWindow in the same process, showing the element's children
+(`main/macos_windows.mm`). A menu bar app (`MenuBar.install`) uses it for a
+full window beside its panel:
+
+```tsx
+{dashboard.open ? (
+  <window title="Library" width={1100} height={720} minWidth={760} minHeight={480}
+          focus={dashboard.focus} onClose={() => (dashboard.open = false)}>
+    <glass-split>...</glass-split>
+  </window>
+) : null}
+```
+
+- Mounting the element opens and focuses the window; unmounting it closes it.
+  The close button (Cmd-W) hides the window and fires `close` (`onClose`);
+  unmount it there. A new `focus` value, or `el.focus()`, brings the window
+  to the front (and back, if it was hidden). `title`, `minWidth`/`minHeight`
+  follow later changes; `width`/`height` are the initial content size
+  (default 960 x 640, minimum 320 x 240). Outside a replay the frame is
+  remembered per title.
+- The engine keeps the element out of its parent's layout, painting and hit
+  testing (`isDetachedRoot`, `engine/ui/node_model.h`); the target lays its
+  children out at the window's content size, relays out on live resize, and
+  renders every root -- the main window's and each window's -- in one
+  `MacosRenderer::syncRoots` pass. Layout runs only when the tree changed or a
+  size did. `<glass-split>` as the child gives the window the native split
+  view and toolbar.
+- Clicks, wheel and momentum scrolling, text fields and keys work inside the
+  window; keys go to the key window. Events bubble through the element's JSX
+  ancestors like a React portal, so stop them on `<window>` when an
+  ancestor's handler must not see them.
+- In a menu bar app the activation policy turns Regular (Dock icon, app menu,
+  Cmd-Tab) while any window is open and back to Accessory when the last one
+  closes; the panel keeps working, and closes when a window takes the keyboard.
+  With the panel hidden, the first visible window's display link drives frames.
+  A Dock click shows the windows again.
+- `chrome="none"` lets the app draw its own chrome: the children fill the
+  whole window under a transparent, untitled title bar with the standard
+  buttons hidden; the shadow, rounded corners, edge resizing, Cmd-W/Cmd-M and
+  a dark appearance stay. It also applies when changed while open. A
+  mouse-down on a `data-window-drag` element (or a descendant with no event
+  handler of its own that is not a text field) drags the window with
+  `performWindowDragWithEvent`, and a double-click there follows the system's
+  title-bar double-click setting. A click on a
+  `data-window-action="close"|"minimize"|"zoom"` element does that to its
+  window; close goes through the close button's path, so `onClose` fires.
+  In a `<glass-split>` window the panes still start below the title bar strip.
+- `vw`/`vh` and media queries still resolve against the main window. Each
+  `<glass-split>` reads its panes and toolbar once, when its window opens.
+- Other native targets compile the element and show nothing; the web
+  simulator renders it as an unknown inline element, so guard it with the
+  app's platform check.
+
+The replay harness (below) aims a click (`x`/`y` from the window's content
+top left), `keyCode`, `wheel` or `text` step at a window with `"window":
+"<title>"` (or its 0-based opening index); `expect` then reads only that
+window's subtree. `{"kind": "windows", "at", "label"}` logs
+`{"windows": [{title, windowNumber, visible, key, width, height, shell,
+chrome}], "policy": "regular"|"accessory"}`, `{"kind": "resizeWindow", "at",
+"label", "window", "width", "height"}` sets that window's content size, and
+`{"kind": "closeWindow", "at", "label", "window"}` clicks its close button. A
+window click on a `data-window-action` element performs the action and logs
+`{"windowAction": <label>}`. `{"kind": "dragWindow", "at", "label", "window",
+"x", "y", "dx", "dy"}` checks that (x,y) is on a `data-window-drag` area
+(failing otherwise), moves the window by (dx,dy) points and logs `{"drag":
+<label>, "element": <node>}`. `apple/examples/menu-bar-window` is a worked
+example with a `replay.json`.
+
+## Wheel events
+
+A two-finger trackpad scroll or a mouse wheel over a Gea view dispatches a DOM
+`wheel` event (`WheelEvent`, `onWheel`) to the node under the pointer, bubbling
+through its ancestors like the pointer events:
+
+```tsx
+<div onWheel={(e) => {
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) e.preventDefault() // a sideways swipe is ours
+  if (e.phase === 'ended' || e.momentumPhase === 'ended') settle()
+}}>
+```
+
+- `deltaX`/`deltaY` are CSS px with the browser's sign: positive `deltaY`
+  scrolls toward what is below, positive `deltaX` toward what is to the right
+  (a leftward two-finger swipe with natural scrolling). `deltaMode` is always 0.
+  A notched mouse wheel reports 10 px per line. `clientX`/`clientY` and the
+  modifier keys are filled as for pointer events.
+- `phase` / `momentumPhase` (a gea extension; the web has none) carry AppKit's
+  gesture phases as `'mayBegin' | 'began' | 'changed' | 'ended' |
+  'cancelled'`, or `''` outside that stream: finger-driven events have a
+  `phase` and an empty `momentumPhase`, the inertial tail after the fingers
+  lift has an empty `phase` and a `momentumPhase`, and a notched mouse wheel
+  has neither. A gesture end is therefore observable without a timer; code
+  that must also run where there are no phases should debounce.
+- Every event of one trackpad gesture, momentum included, targets the node the
+  gesture began over (as browsers latch a wheel transaction), even after the
+  content scrolled another node under the pointer.
+- `preventDefault()` consumes the event: the enclosing `overflow: scroll`
+  NSScrollView does not scroll for it. Otherwise the event continues to AppKit
+  unchanged, with native momentum and elastic edges. To own a whole gesture,
+  decide on its first events and keep preventing until it ends.
+- With no `wheel` listener in the tree, scrolling is untouched.
+
+The bridge is an app-wide local scroll-wheel monitor
+(`gea::macos::dispatchWheelEvent`, `main/macos_renderer.mm`). The replay
+harness (`GEA_MACOS_REPLAY_PLAN`) drives it headlessly with a step
+`{"kind": "wheel", "at", "label", "x", "y", "deltaX", "deltaY", "phase",
+"momentumPhase"}` (DOM sign convention, whole points as a trackpad reports them;
+x/y in window points): it posts a real
+scroll-wheel event through the same bridge and, unless a listener prevented
+it, on to the view under the point and its scroll view. The replay log records
+`{"wheel": <label>, "consumed": true|false}`.
+
+A menu bar app's right-click menu (`MenuBar.setMenu`) is driven the same way
+with `{"kind": "statusMenu", "at", "label", "choose"?, "expect"?}`: it logs the
+menu the icon would show, `{"statusMenu": <label>, "items": [...]}` (titles,
+`(disabled)`, `key:` equivalents, `---` for separators), and with `choose`
+picks the item of that title through its own target/action, as a click does.
 
 ## Verification stub
 
@@ -104,8 +229,39 @@ quick regression checks after changes to the renderer.
 ## What works / what's stubbed
 
 Native: View / Text / Button / Image / Canvas / VirtualList; flex
-layout; click + press events; trackpad-momentum scroll; window resize
+layout; `white-space: nowrap` with `text-overflow: ellipsis` (on the text or
+the element holding it) cut by AppKit with "…" at the box's edge; click + press events; trackpad-momentum scroll; `wheel` events; window resize
 (live + final); standard menu bar with Cmd-Q.
+
+Text and borders:
+
+- `letter-spacing` (`normal`, px, em, rem, `calc()`, negative values) is
+  resolved by the engine against the element's own font and inherited as that
+  length. The text is drawn with the same `NSKernAttributeName` the
+  measurement hook (`gea_host_measure_text_with_spacing`, `font_registry.mm`)
+  lays it out with, so a spaced run is exactly as wide as its box.
+- `text-transform` (uppercase / lowercase / capitalize) and `white-space`
+  collapsing are applied to the drawn string by the engine's
+  `TextRenderer::prepareText`, the same text the layout measured.
+- `border-style: dashed | dotted` from `border`, `border-<side>`,
+  `border-style` and `border-<side>-style`, and per-side border widths and
+  colours, are stroked by `CAShapeLayer`s (`applyEdgeBorders`,
+  `macos_renderer.mm`). Dashes are 3x the border width (at least 4px) with
+  equal gaps, dots are width-sized (round from 3px), and the gaps stretch so
+  each edge starts and ends on a dash. A uniform border on a rounded box is
+  one stroke along the rounded outline; mixed sides on a rounded box are drawn
+  as straight edges. `groove`/`ridge`/`inset`/`outset` draw as a flat colour.
+
+Backgrounds: a `radial-gradient()` background image is drawn with its
+`background-size`, `background-position`, `background-repeat` and
+`background-clip`, from the longhands or the `background` shorthand
+(`radial-gradient(circle, #03140a 1px, transparent 1.4px) 0 0 / 14px 14px,
+#000` is a 14px dot grid over black). Stops may be px (absolute, as in a
+browser) or percent of the radius. `applyBackgroundImage`
+(`macos_renderer.mm`) renders one tile with CoreGraphics at the backing scale,
+composes the tiles into a sublayer above the background colour and below the
+border, inset shadow and children, and rebuilds it only when the gradient,
+placement or size changes. Linear-gradient images are not drawn yet.
 
 Audio: `targets/shared/apple_audio.mm` (shared with iOS) backs
 `gea::platform::audio` with AVAudioEngine — sample-accurately scheduled,
@@ -117,8 +273,21 @@ runs the measurement harness (offline render, RMS + measured frequency);
 
 Also implemented in `main/`: HTTP(S) `fetch` over `NSURLSession`
 (`macos_network.mm`), battery level from IOKit power sources and pointer
-input as touch (`macos_sensors.cpp`), timers (`macos_timers.mm`), and the
-`runDeviceCommand` shell escape hatch (`macos_device_control.mm`).
+input as touch (`macos_sensors.cpp`), timers (`macos_timers.mm`), the
+microphone behind `getUserMedia({ audio: true })` -- MediaRecorder, Web Audio
+sources and streams -- as an AVAudioEngine input tap (`macos_microphone.mm`;
+the app's `macos.json` `infoPlist` needs `NSMicrophoneUsageDescription`), and
+the `runDeviceCommand` shell escape hatch (`macos_device_control.mm`).
+
+Files: a Mac has no card, so `/sdcard` is the app's own data directory,
+`~/Library/Application Support/<app name>`, the folder `Files.dataDirectory()`
+returns (on a board both are `/sdcard`). `installStorageProviders()` in
+`main/macos_main.mm` registers that mapping with
+`gea::platform::storage::setPathProvider`, and every file operation -- `Files`,
+the cache-file API, MediaRecorder, `uploadFile`/`downloadFile`, map tiles,
+`<audio>` -- resolves its path through `hostPath()`, so an app reads and writes
+`/sdcard/...` the same way on both. A file the app ships under `/sdcard` in its
+bundle resources stays readable until the app writes its own copy.
 
 One build is one app: a single app never compiles, includes or links GeaOS.
 GeaOS is a separate product with its own build; `GEA_GEAOS=1` requests that
@@ -130,5 +299,8 @@ Stubbed in `main/macos_sensors.cpp`: the accelerometer/gyroscope (tilt 0,
 gravity on Z) and the embedded memory diagnostics (all zeros).
 `main/macos_display.mm` keeps the framebuffer display inert because AppKit
 draws. `main/` has no WiFi or Bluetooth backend. Code signing with
-entitlements and notarisation are not done by the build; development bundles
-are signed ad hoc.
+entitlements and notarisation are not done by the build. A development bundle
+is signed with the keychain's first "Apple Development" certificate (or
+`GEA_MACOS_SIGN_IDENTITY`; `-` forces ad hoc), so every rebuild keeps the same
+code identity and the Bluetooth and microphone permissions granted to the last
+one; with no certificate it is signed ad hoc and macOS asks again per build.

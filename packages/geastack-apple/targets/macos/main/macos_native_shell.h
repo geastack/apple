@@ -27,5 +27,17 @@
 // flex layout for that pane, and sync the gea subtrees into the pane views.
 - (void)layoutAndSync;
 
+// The same work split for a frame that syncs several roots at once (a
+// `<window>` beside the main window, see macos_windows.mm). Each pane's root
+// is re-read from its `<glass-pane>` every frame, so a pane whose child is
+// swapped (a conditional list) keeps rendering.
+// Re-frames each pane's content view; YES when one moved or resized.
+- (BOOL)updatePaneFrames;
+// Lays every pane out at its content view's size.
+- (void)layoutPanes;
+// Appends one gea::macos::SyncRoot per pane (an opaque vector pointer, so this
+// header stays plain Objective-C).
+- (void)appendSyncRoots:(void *)roots;
+
 @end
 #endif

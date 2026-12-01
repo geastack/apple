@@ -76,6 +76,18 @@ void firePressForElementId(const std::string &elementId)
 	fire(PointerEventType::Click);
 }
 
+// The click a toolbar item with no data-action sends to its own element, so
+// `<toolbar-item onClick={...}>` works like any other element.
+void fireClickAt(int nodeId)
+{
+	Tree &tree = Tree::instance();
+	if (nodeId < 0 || nodeId >= tree.nodeCount()) return;
+	gea::framework::events::PointerEvent ev;
+	ev.type = gea::framework::events::PointerEventType::Click;
+	ev.targetId = nodeId;
+	tree.dispatchEvent(ev);
+}
+
 // The `<glass-split>` at or below `nodeId`, or -1. Bounded: the shell element is
 // an app's OUTERMOST element, so it sits directly under the `#app` mount root
 // (or under a wrapper or two a component added). Walking a few levels of the
@@ -84,6 +96,8 @@ int findGlassSplit(int nodeId, int depth = 0)
 {
 	if (nodeId < 0 || depth > 4) return -1;
 	if (tagIs(nodeId, "glass-split")) return nodeId;
+	// A `<window>` below is its own window, with its own shell (macos_windows.mm).
+	if (depth > 0 && Tree::instance().isDetachedRoot(nodeId)) return -1;
 	for (int child = firstChild(nodeId); child >= 0; child = nextSibling(child)) {
 		const int found = findGlassSplit(child, depth + 1);
 		if (found >= 0) return found;
@@ -92,6 +106,7 @@ int findGlassSplit(int nodeId, int depth = 0)
 }
 
 struct PaneInfo {
+	int paneNodeId;     // the <glass-pane>
 	int contentNodeId;  // the gea subtree root rendered into this pane
 	NSView *container;  // the split item's view (full height, behind toolbar)
 	NSView *content;    // inner view inset to the safe area (below the toolbar)
@@ -102,7 +117,8 @@ struct ToolbarItemInfo {
 	std::string identifier;
 	std::string symbol;   // SF Symbol name
 	std::string label;
-	std::string actionId; // element id to press on click ("" = inert)
+	std::string actionId; // element id to press on click ("" = the item's own element)
+	int nodeId = -1;      // the <toolbar-item> / <toolbar-search> element
 	bool isSearch = false;
 	bool isSpace = false;       // flexible space
 	bool isSidebarToggle = false;
@@ -198,7 +214,7 @@ struct ToolbarItemInfo {
 			container.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.114 green:0.114 blue:0.122 alpha:1.0] CGColor];
 		}
 		[svc addSplitViewItem:item];
-		shell.panes->push_back({contentNode, container, contentView});
+		shell.panes->push_back({child, contentNode, container, contentView});
 	}
 
 	if (shell.panes->empty()) {
@@ -227,6 +243,7 @@ struct ToolbarItemInfo {
 {
 	for (int item = firstChild(toolbarNode); item >= 0; item = nextSibling(item)) {
 		ToolbarItemInfo info;
+		info.nodeId = item;
 		if (tagIs(item, "toolbar-search")) {
 			info.isSearch = true;
 			info.identifier = "gea.search";
@@ -313,6 +330,68 @@ struct ToolbarItemInfo {
 	gea::macos::MacosRenderer::instance().syncPanes(paneViews, rootIds.data());
 }
 
+- (BOOL)updatePaneFrames
+{
+	if (!_panes || _panes->empty()) return NO;
+	NSWindow *window = nil;
+	for (const PaneInfo &pane : *_panes) {
+		if (pane.container.window) { window = pane.container.window; break; }
+	}
+	NSView *windowContent = window.contentView;
+	const NSRect belowToolbar = window ? window.contentLayoutRect : NSZeroRect;
+	BOOL changed = NO;
+	for (PaneInfo &pane : *_panes) {
+		NSView *container = pane.container;
+		NSRect inContainer = windowContent ? [container convertRect:belowToolbar fromView:windowContent] : container.bounds;
+		NSRect contentFrame = NSIntersectionRect(inContainer, container.bounds);
+		if (NSIsEmptyRect(contentFrame)) contentFrame = container.bounds;
+		if (NSEqualRects(contentFrame, pane.lastFrame)) continue;
+		pane.content.frame = contentFrame;
+		pane.lastFrame = contentFrame;
+		changed = YES;
+	}
+	return changed;
+}
+
+- (void)layoutPanes
+{
+	if (!_panes) return;
+	Tree &tree = Tree::instance();
+	for (PaneInfo &pane : *_panes) {
+		// The pane is laid out as the root, and each of its in-flow children
+		// fills it -- the pane's content may be a conditional (`{a ? <X/> :
+		// <Y/>}`), whose element is not always the pane's first child.
+		pane.contentNodeId = firstChild(pane.paneNodeId);
+		const int w = static_cast<int>(pane.lastFrame.size.width);
+		const int h = static_cast<int>(pane.lastFrame.size.height);
+		const int paneNode = pane.paneNodeId;
+		if (w <= 0 || h <= 0 || paneNode < 0 || paneNode >= tree.nodeCount()) continue;
+		NodeHandle(paneNode).style().width(w);
+		NodeHandle(paneNode).style().height(h);
+		for (int child = firstChild(paneNode); child >= 0; child = nextSibling(child)) {
+			const auto &node = tree.node(child);
+			if (gea::embedded::ui::isLayoutExcluded(node) || gea::embedded::ui::isOutOfFlowPosition(node.computedStyle().position)) continue;
+			NodeHandle(child).style().width(w);
+			NodeHandle(child).style().height(h);
+		}
+		tree.computeLayout(paneNode, w, h);
+	}
+}
+
+- (void)appendSyncRoots:(void *)roots
+{
+	if (!_panes) return;
+	auto &out = *static_cast<std::vector<gea::macos::SyncRoot> *>(roots);
+	Tree &tree = Tree::instance();
+	for (const PaneInfo &pane : *_panes) {
+		const int paneNode = pane.paneNodeId;
+		if (paneNode < 0 || paneNode >= tree.nodeCount() || pane.lastFrame.size.width <= 0 || pane.lastFrame.size.height <= 0) continue;
+		const auto &layout = tree.node(paneNode).layout;
+		for (int child = firstChild(paneNode); child >= 0; child = nextSibling(child))
+			out.push_back({pane.content, child, static_cast<int>(layout.x), static_cast<int>(layout.y), -1});
+	}
+}
+
 #pragma mark NSToolbarDelegate
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarItemIdentifiers
@@ -345,6 +424,11 @@ struct ToolbarItemInfo {
 		if (info.isSearch) {
 			NSSearchToolbarItem *search = [[NSSearchToolbarItem alloc] initWithItemIdentifier:itemIdentifier];
 			search.resignsFirstResponderWithCancel = YES;
+			// Each edit lands on the <toolbar-search> element as its `value` plus
+			// an `input` event, so `onInput={e => ...e.target.value}` filters.
+			search.searchField.sendsSearchStringImmediately = YES;
+			search.searchField.target = self;
+			search.searchField.action = @selector(searchChanged:);
 			return search;
 		}
 		NSToolbarItem *toolbarItem = [[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier];
@@ -387,9 +471,24 @@ struct ToolbarItemInfo {
 	const std::string ident = sender.itemIdentifier.UTF8String;
 	for (const ToolbarItemInfo &info : *_toolbarItems) {
 		if (info.identifier == ident) {
-			firePressForElementId(info.actionId);
+			if (info.actionId.empty()) fireClickAt(info.nodeId);
+			else firePressForElementId(info.actionId);
 			return;
 		}
+	}
+}
+
+- (void)searchChanged:(NSSearchField *)sender
+{
+	Tree &tree = Tree::instance();
+	for (const ToolbarItemInfo &info : *_toolbarItems) {
+		if (!info.isSearch || info.nodeId < 0 || info.nodeId >= tree.nodeCount()) continue;
+		tree.setAttribute(info.nodeId, "value", sender.stringValue.UTF8String ?: "");
+		gea::framework::events::PointerEvent ev;
+		ev.type = gea::framework::events::PointerEventType::Input;
+		ev.targetId = info.nodeId;
+		tree.dispatchEvent(ev);
+		return;
 	}
 }
 
