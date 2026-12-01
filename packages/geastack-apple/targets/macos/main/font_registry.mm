@@ -400,7 +400,7 @@ static bool measureNativeText(const char *text,
 
 	// Memoize by (text, maxWidth, fontId, fontSize): the layout engine re-measures
 	// EVERY text node on EVERY layout pass, and a pass now runs on every
-	// interaction. NSTextFieldCell.cellSizeForBounds:/sizeWithAttributes:
+	// interaction. NSAttributedString boundingRectWithSize:/sizeWithAttributes:
 	// dominated the interaction profile; the inputs fully determine the result,
 	// so a cache turns repeat measurements (the stable note list) into O(1).
 	static std::mutex measureLock;
@@ -439,21 +439,16 @@ static bool measureNativeText(const char *text,
 		NSParagraphStyleAttributeName: paragraph,
 	};
 	NSAttributedString *attributed = [[NSAttributedString alloc] initWithString:str attributes:attrs];
-	// Use an actual NSTextFieldCell to measure: this is exactly what the
-	// renderer's NSTextField uses to lay text out, so the size we report
-	// here is the size AppKit will draw into — no off-by-side-bearing,
-	// no kerning surprise, no device-metrics vs typographic gap. Sizing
-	// against a fresh cell of size (maxWidth, large) returns the wrapped
-	// height + the actual line width AppKit needs.
-	NSTextFieldCell *cell = [[NSTextFieldCell alloc] init];
-	cell.bezeled = NO;
-	cell.bordered = NO;
-	cell.drawsBackground = NO;
-	cell.wraps = YES;
-	cell.attributedStringValue = attributed;
-	const NSSize cellSize = [cell cellSizeForBounds:NSMakeRect(0, 0, boundedMax, CGFLOAT_MAX)];
-	*outWidth = static_cast<int>(std::ceil(cellSize.width));
-	*outHeight = static_cast<int>(std::ceil(cellSize.height));
+	// Measure with the exact call the renderer draws with: GeaTextCell's
+	// drawInteriorWithFrame: draws the attributed string with
+	// drawWithRect:options: (line-fragment origin, font leading) and no cell
+	// padding. NSTextFieldCell's cellSizeForBounds: adds its own inset (4px
+	// wide, 1px tall at 11px) that the drawing never uses, so centered text
+	// landed 2px left of its box's center.
+	const NSRect used = [attributed boundingRectWithSize:NSMakeSize(boundedMax, CGFLOAT_MAX)
+	                                             options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
+	*outWidth = static_cast<int>(std::ceil(used.size.width));
+	*outHeight = static_cast<int>(std::ceil(used.size.height));
 	{
 		std::scoped_lock guard(measureLock);
 		if (measureCache.size() > 8192) measureCache.clear();  // bound unbounded growth
