@@ -34,7 +34,14 @@ void useSoftwareTextMeasurement();
 // (like "TYPOGRAPHY") gets split mid-glyph instead of overflowing and being
 // clipped at the field edge. Shared between the host measurement hook and
 // the NSTextField renderer so both compute identical geometry.
-NSLineBreakMode lineBreakModeForText(NSString *text, NSFont *font, CGFloat maxWidth);
+// `kern` is the NSKernAttributeName value the text is drawn with (CSS
+// letter-spacing), so chunk widths include the spacing.
+NSLineBreakMode lineBreakModeForText(NSString *text, NSFont *font, CGFloat maxWidth, CGFloat kern = 0);
+
+// CSS letter-spacing (ComputedStyle::letter_spacing, hundredths of a layout
+// pixel) as the NSKernAttributeName value. The measurement hook and the
+// renderer both use it, so measured and drawn widths agree.
+inline CGFloat letterSpacingKern(int hundredths) { return static_cast<CGFloat>(hundredths) / 100.0; }
 #endif
 
 }  // namespace gea::macos
