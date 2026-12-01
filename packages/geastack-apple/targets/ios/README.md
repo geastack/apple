@@ -73,6 +73,21 @@ The Xcode project is generated under
 if you want to inspect signing or launch through Xcode. Do not hand-edit it as
 the source of truth.
 
+## Info.plist keys
+
+Usage descriptions and other per-app keys go in `ios.json` (`tvos.json` for
+tvOS) next to the app's `package.json`. Its `infoPlist` object is merged over
+the generated `Info.plist`, as with `macos.json`. An app that uses
+`bluetooth.central` needs `NSBluetoothAlwaysUsageDescription`:
+
+```json
+{
+  "infoPlist": {
+    "NSBluetoothAlwaysUsageDescription": "Connects to your heart-rate strap."
+  }
+}
+```
+
 ## tvOS
 
 Apps that declare `gea.targets.tvos` can use the shared UIKit host on tvOS 17
