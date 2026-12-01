@@ -65,6 +65,9 @@ source "$GEA_CORE/gea_sources.sh"
 export GEA_FW_CXX_SOURCES="$(gea_fw_cxx_sources | grep -vE "/(runtime|services/[a-z_]+)\.cpp\$")"
 export GEA_FW_C_SOURCES="$(gea_fw_c_sources)"
 export GEA_FW_INCLUDE_DIRS="$(gea_fw_include_flags | sed "s/^-I//")"
+# The Objective-C++ host backends: CoreBluetooth central (navigator.bluetooth.central),
+# URLSession WebSocket, Security P-256, AudioToolbox Opus and the data directory.
+export GEA_FW_OBJCXX_SOURCES="$(gea_fw_objcxx_sources)"
 APP_ID="${1:-counter-jsx}"
 DESTINATION="${2:-simulator}"
 

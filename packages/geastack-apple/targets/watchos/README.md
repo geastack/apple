@@ -77,6 +77,25 @@ device type's `framebufferMask`, the clock measured from a blank app. A watch
 with a new panel size gets the nearest row, scaled by height, until it has its
 own.
 
+## Bluetooth and Info.plist keys
+
+The host's Objective-C++ backends are compiled in, as on macOS: the
+CoreBluetooth central (`bluetooth.central`), URLSession WebSockets, P-256 key
+agreement and the Opus decoder. watchOS is central-only, so an app connects to
+peripherals; it cannot advertise.
+
+watchOS ends an app that touches Bluetooth without a usage description. Add the
+keys an app needs to `watchos.json` next to its `package.json`. Its `infoPlist`
+object is merged over the generated `Info.plist`, as with `macos.json`:
+
+```json
+{
+  "infoPlist": {
+    "NSBluetoothAlwaysUsageDescription": "Connects to the bridge on your Mac."
+  }
+}
+```
+
 ## Limits
 
 - Runtime `gea` apps only. Apple SDK bindings (`@geastack/apple/UIKit` and the

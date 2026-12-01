@@ -85,6 +85,13 @@ fs.writeFileSync(
     .replaceAll('@APP_NAME@', appName)
     .replaceAll('@BUNDLE_ID@', bundleId),
 )
+// The app's own keys (usage descriptions such as NSBluetoothAlwaysUsageDescription)
+// come from the optional `infoPlist` object of ios.json (tvos.json for tvOS) next to
+// its package.json, merged the same way macOS merges macos.json.
+const uikitConfig = path.join(appRoot, tvos ? 'tvos.json' : 'ios.json')
+if (fs.existsSync(uikitConfig)) {
+  execFileSync(process.execPath, [path.join(iosDir, '../macos/merge-info-plist.mjs'), plistOut, uikitConfig], { stdio: 'inherit' })
+}
 
 function id(label) {
   return crypto.createHash('sha1').update(label).digest('hex').slice(0, 24).toUpperCase()
@@ -223,6 +230,7 @@ const sources = [
   // shell excluded — iOS uses its own UIKit run loop). Single source of truth.
   ...(process.env.GEA_FW_C_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f, 'sourcecode.c.c')),
   ...(process.env.GEA_FW_CXX_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f)),
+  ...(process.env.GEA_FW_OBJCXX_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f, 'sourcecode.cpp.objcpp')),
   // gea_app_entry.cpp provides Application::init/frame, which calls the one
   // __gea_top_level geatsc emitted (deliberately not in the manifest).
   source(path.join(geaCore, 'gea_app_entry.cpp')),
