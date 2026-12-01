@@ -145,12 +145,11 @@ const sources = [
   // Camera-less camera backend, plus battery and haptics through WatchKit.
   source(path.join(watchDir, 'main/watchos_platform.mm'), 'sourcecode.cpp.objcpp'),
   // Platform backends shared verbatim with iOS: the RGBA8888 framebuffer, the
-  // frame clock, allocator, app registry, touch state
+  // frame clock, allocator, touch state
   // plus CoreMotion, and the AVAudioEngine audio backend.
   source(path.join(iosMainDir, 'ios_display.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosMainDir, 'ios_timers.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosMainDir, 'ios_memory.cpp')),
-  source(path.join(iosMainDir, 'ios_apps.c'), 'sourcecode.c.c'),
   source(path.join(iosMainDir, 'ios_sensors.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(watchDir, '../shared/apple_audio.mm'), 'sourcecode.cpp.objcpp'),
   ...findAppNativeSources(),
