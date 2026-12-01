@@ -36,10 +36,15 @@ final class GeaWatchHost: ObservableObject {
 		tick()
 	}
 
-	// The frame loop runs only while the app is frontmost: an inactive watch app
+	// The frame loop runs while the app is frontmost: an inactive watch app
 	// (wrist down, always-on dimmed) keeps no display link and should not spin.
+	// A BackgroundSession is the exception: the app asked to keep running (its
+	// sensors and Bluetooth work), so the loop goes on until the session ends.
+	private var active = false
+
 	func setActive(_ active: Bool) {
-		if !active {
+		self.active = active
+		if !active && gea_watchos_background_active() == 0 {
 			timer = nil
 			return
 		}
@@ -74,6 +79,10 @@ final class GeaWatchHost: ObservableObject {
 	}
 
 	private func tick() {
+		if !active && gea_watchos_background_active() == 0 {
+			timer = nil
+			return
+		}
 		guard gea_watchos_frame() != 0 else { return }
 		frame = gea_watchos_copy_frame_image()
 		syncCrown()
