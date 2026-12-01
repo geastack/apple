@@ -3,10 +3,15 @@
 #ifdef __OBJC__
 @class NSView;
 @class NSArray;
+@class NSEvent;
+@class NSWindow;
 #else
 struct NSView;
 struct NSArray;
+struct NSEvent;
+struct NSWindow;
 #endif
+#include <CoreGraphics/CGGeometry.h>
 
 namespace gea::macos {
 
@@ -14,6 +19,34 @@ namespace gea::macos {
 void publishControlEventBounds(int nodeId);
 // Called only after AppKit accepts the actual root responder transition.
 void nativeRootFocusChanged(NSView*view,bool focused,int nodeId);
+// Dispatches a scroll-wheel NSEvent as a DOM `wheel` event to the Gea node
+// under `locationInWindow` (window base coordinates) in `window`, and returns
+// true when a listener called preventDefault() -- the caller then drops the
+// event so the enclosing NSScrollView does not scroll. Returns false (forward
+// the event unchanged) when nothing listens for `wheel` or no Gea view is hit.
+// The app-wide local scroll monitor calls this with the event's own window and
+// location; the replay harness passes them for its synthesized event.
+bool dispatchWheelEvent(NSEvent *event, NSWindow *window, CGPoint locationInWindow);
+
+// The Gea node under `locationInWindow` (window base coordinates) in `window`,
+// or -1, with the point in that node's tree coordinates -- the space the root
+// press bridge reports presses in (a pane's or a `<window>`'s own space).
+int nodeAtWindowPoint(NSWindow *window, CGPoint locationInWindow, int *treeX, int *treeY);
+
+#ifdef __OBJC__
+// One laid-out subtree rendered into `view`. `originX`/`originY` are the tree
+// coordinates of the view's top-left corner; `focusRoot` (>= 0) makes the view
+// the keyboard root for that subtree, as the main window's content view is.
+struct SyncRoot {
+	__unsafe_unretained NSView *view;
+	int node;
+	int originX;
+	int originY;
+	int focusRoot;
+	// Unchanged since the last sync: not walked, and its views are kept.
+	bool keep = false;
+};
+#endif
 
 class MacosRenderer {
 public:
@@ -32,6 +65,13 @@ public:
 	// views (which a naive loop of sync() calls would, since each sync()
 	// sweeps every map entry it didn't touch).
 	void syncPanes(NSArray *paneViews, const int *rootNodeIds);
+
+#ifdef __OBJC__
+	// Every root shown this frame, in one pass with one stale-view sweep: the
+	// main window (flat or split panes) and each `<window>`'s content. Any
+	// separate sync() would evict the views of the roots it did not visit.
+	void syncRoots(const SyncRoot *roots, unsigned long count);
+#endif
 
 	// Drop all NSView associations and detach them from their parents.
 	// Called on app teardown / tree clear.

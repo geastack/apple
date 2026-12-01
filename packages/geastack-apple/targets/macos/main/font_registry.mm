@@ -360,23 +360,41 @@ namespace gea::macos {
 // falling back to mid-character when an unbreakable run is wider than the
 // available width. The renderer and the measurement path share this logic
 // so AppKit's render geometry always matches the framework's measurement.
-NSLineBreakMode lineBreakModeForText(NSString *text, NSFont *font, CGFloat maxWidth)
+// The width of the widest whitespace-separated word of `text`, set in `font`
+// with `kern`. Shaping is the expensive part, and the renderer asks again for
+// every text field on every sync, so the answer is kept: it depends only on the
+// text and its font, never on the box it is fitted to.
+static CGFloat widestWordWidth(NSString *text, NSFont *font, CGFloat kern)
 {
-	if (maxWidth <= 0 || text.length == 0 || !font) return NSLineBreakByWordWrapping;
-	NSDictionary *probeAttrs = @{ NSFontAttributeName: font };
-	// Split on whitespace and check each chunk individually. If even one
-	// "word" wouldn't fit on a line by itself, word-wrap can't help us —
-	// we'd render that word overflowing the field width and the parent
-	// tile's overflow:hidden would clip it mid-glyph with no indication.
-	// Char-wrap breaks inside the word so all of it stays visible.
+	static NSCache<NSString *, NSNumber *> *cache = [] {
+		NSCache *created = [[NSCache alloc] init];
+		created.countLimit = 4096;
+		return created;
+	}();
+	NSString *key = [NSString stringWithFormat:@"%@\x1f%.3f\x1f%.4f\x1f%@", font.fontName, font.pointSize, kern, text];
+	if (NSNumber *cached = [cache objectForKey:key]) return cached.doubleValue;
+	NSDictionary *probeAttrs = kern != 0 ? @{ NSFontAttributeName: font, NSKernAttributeName: @(kern) }
+	                                     : @{ NSFontAttributeName: font };
+	CGFloat widest = 0;
 	NSArray<NSString *> *chunks = [text componentsSeparatedByCharactersInSet:
 	    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	for (NSString *chunk in chunks) {
 		if (chunk.length == 0) continue;
-		CGFloat chunkWidth = [chunk sizeWithAttributes:probeAttrs].width;
-		if (chunkWidth > maxWidth) return NSLineBreakByCharWrapping;
+		widest = std::max<CGFloat>(widest, [chunk sizeWithAttributes:probeAttrs].width);
 	}
-	return NSLineBreakByWordWrapping;
+	[cache setObject:@(widest) forKey:key];
+	return widest;
+}
+
+NSLineBreakMode lineBreakModeForText(NSString *text, NSFont *font, CGFloat maxWidth, CGFloat kern)
+{
+	if (maxWidth <= 0 || text.length == 0 || !font) return NSLineBreakByWordWrapping;
+	// Check each whitespace-separated chunk. If even one "word" wouldn't fit
+	// on a line by itself, word-wrap can't help us — we'd render that word
+	// overflowing the field width and the parent tile's overflow:hidden would
+	// clip it mid-glyph with no indication. Char-wrap breaks inside the word
+	// so all of it stays visible.
+	return widestWordWidth(text, font, kern) > maxWidth ? NSLineBreakByCharWrapping : NSLineBreakByWordWrapping;
 }
 
 }  // namespace gea::macos
@@ -388,6 +406,7 @@ static bool measureNativeText(const char *text,
                                       int maxWidth,
                                       int fontId,
                                       int fontSize, int fontWeight, int fontStretch, int lineHeight,
+                                      int letterSpacing,
                                       int *outWidth,
                                       int *outHeight)
 {
@@ -417,6 +436,7 @@ static bool measureNativeText(const char *text,
 	key.push_back('\x1f'); key.append(std::to_string(fontWeight));
 	key.push_back('\x1f'); key.append(std::to_string(fontStretch));
 	key.push_back('\x1f'); key.append(std::to_string(lineHeight));
+	key.push_back('\x1f'); key.append(std::to_string(letterSpacing));
 	{
 		std::scoped_lock guard(measureLock);
 		auto it = measureCache.find(key);
@@ -432,12 +452,15 @@ static bool measureNativeText(const char *text,
 	NSString *str = [NSString stringWithUTF8String:text] ?: @"";
 	const CGFloat boundedMax = maxWidth > 0 ? maxWidth : CGFLOAT_MAX;
 	NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
-	paragraph.lineBreakMode = gea::macos::lineBreakModeForText(str, font, boundedMax);
+	paragraph.lineBreakMode = gea::macos::lineBreakModeForText(str, font, boundedMax, gea::macos::letterSpacingKern(letterSpacing));
 	if (lineHeight > 0) { paragraph.minimumLineHeight = lineHeight; paragraph.maximumLineHeight = lineHeight; }
-	NSDictionary *attrs = @{
+	NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithDictionary:@{
 		NSFontAttributeName: font,
 		NSParagraphStyleAttributeName: paragraph,
-	};
+	}];
+	// CSS letter-spacing: the renderer draws with the same kern attribute
+	// (gea::macos::letterSpacingKern), which CoreText adds after every glyph.
+	if (letterSpacing != 0) attrs[NSKernAttributeName] = @(gea::macos::letterSpacingKern(letterSpacing));
 	NSAttributedString *attributed = [[NSAttributedString alloc] initWithString:str attributes:attrs];
 	// Measure with the exact call the renderer draws with: GeaTextCell's
 	// drawInteriorWithFrame: draws the attributed string with
@@ -470,9 +493,11 @@ extern "C" bool gea_host_packaged_font_available(int familyId)
    && glyphs[0] != 0 && glyphs[1] != 0;
 }
 extern "C" bool gea_host_measure_text(const char *text, int maxWidth, int fontId, int fontSize, int *width, int *height)
-{ return measureNativeText(text, maxWidth, fontId, fontSize, 400, 1000, 0, width, height); }
+{ return measureNativeText(text, maxWidth, fontId, fontSize, 400, 1000, 0, 0, width, height); }
 extern "C" bool gea_host_measure_text_with_style(const char *text, int maxWidth, int fontId, int fontSize, int weight, int lineHeight, int *width, int *height)
-{ return measureNativeText(text, maxWidth, fontId, fontSize, weight, 1000, lineHeight, width, height); }
+{ return measureNativeText(text, maxWidth, fontId, fontSize, weight, 1000, lineHeight, 0, width, height); }
 extern "C" bool gea_host_measure_text_with_variations(const char *text, int maxWidth, int fontId, int fontSize, int weight, int stretch, int lineHeight, int *width, int *height)
-{ return measureNativeText(text, maxWidth, fontId, fontSize, weight, stretch, lineHeight, width, height); }
+{ return measureNativeText(text, maxWidth, fontId, fontSize, weight, stretch, lineHeight, 0, width, height); }
+extern "C" bool gea_host_measure_text_with_spacing(const char *text, int maxWidth, int fontId, int fontSize, int weight, int stretch, int lineHeight, int letterSpacing, int *width, int *height)
+{ return measureNativeText(text, maxWidth, fontId, fontSize, weight, stretch, lineHeight, letterSpacing, width, height); }
 #endif

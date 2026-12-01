@@ -1,4 +1,7 @@
 #include <cstdio>
+#include "host/files.h"
+#include "host/menu_bar.h"
+#include "host/menu_bar.h"
 #include "host/timers.h"
 #include "host/worker.h"
 #include "ui/tree_events.h"
@@ -120,6 +123,11 @@ static int geaKeyboardTarget(int root) {
  return root;
 }
 #include "macos_key_event.h"
+#include "macos_content_view.h"
+#include "macos_windows.h"
+// The app's `cssDevicePixelRatio` (window.json): points per CSS px, 1 unless
+// the app declares another. The window size stays in points.
+static double gMacosCssDevicePixelRatio = 1.0;
 // Authored silhouettes own their press layer; a rectangular engine fill would
 // paint outside their transparent corners. Ancestors cover image/text hits.
 static bool geaOwnsContourPress(int x, int y) {
@@ -128,16 +136,16 @@ static bool geaOwnsContourPress(int x, int y) {
   if (std::strcmp(tree.getAttribute(id,"data-gea-contour"),"true")==0) return true;
  return false;
 }
-@interface GeaContentView : NSView <NSTextInputClient>
-@property(nonatomic,copy) NSAttributedString *geaMarkedText;
-@property(nonatomic) BOOL geaInterpretingDispatchedKey;
-@property(nonatomic,strong) GCController *geaActiveController;
-@property(nonatomic) unsigned int geaGamepadButtons;
-@property(nonatomic) NSTimeInterval geaGamepadRepeat;
-@property(nonatomic,strong) id geaCursorMonitor;
-@property(nonatomic,strong) NSTrackingArea *geaPointerTracking;
-@end
 @implementation GeaContentView
+- (instancetype)initWithFrame:(NSRect)frame {
+ if ((self = [super initWithFrame:frame])) _geaHostedRoot = -1;
+ return self;
+}
+// The keyboard root of this view: a `<window>`'s node for the content view of
+// that window (macos_windows.mm), else the main window's (custom editor or
+// mounted root). App-owned editors (data-gea-inputs) belong to the main window.
+- (int)geaInputRoot { return self.geaHostedRoot >= 0 ? self.geaHostedRoot : geaKeyboardInputRoot(); }
+- (int)geaCustomRoot { return self.geaHostedRoot >= 0 ? -1 : geaCustomInputRoot(); }
 // Optional app cursor is scoped to the content bounds; AppKit restores the
 // standard pointer over the title bar, other windows, and other applications.
 - (void)resetCursorRects {
@@ -199,7 +207,7 @@ static bool geaOwnsContourPress(int x, int y) {
     auto &tree=gea::embedded::ui::Tree::instance();
     const bool inside=NSPointInRect(point,view.bounds);
     const int x=std::lround(point.x), y=std::lround(view.bounds.size.height-point.y);
-    if (!std::getenv("GEA_MACOS_REPLAY_PLAN") && geaCustomInputRoot()>=0) {
+    if (!std::getenv("GEA_MACOS_REPLAY_PLAN") && [view geaCustomRoot]>=0) {
      tree.pointerHover(inside?x:-1,inside?y:-1);
      if (event.type==NSEventTypeLeftMouseDown && inside && !geaOwnsContourPress(x,y)) tree.pointerDown(x,y);
      if (event.type==NSEventTypeLeftMouseUp) { tree.pointerUp(); gea::embedded::ui::StyleSheet::instance().hoverChanged(); }
@@ -228,14 +236,14 @@ static bool geaOwnsContourPress(int x, int y) {
  [self addTrackingArea:self.geaPointerTracking];
 }
 - (void)mouseExited:(NSEvent *)event {
- if (geaCustomInputRoot()>=0 && !std::getenv("GEA_MACOS_REPLAY_PLAN")) gea::embedded::ui::Tree::instance().pointerHover(-1,-1);
+ if ([self geaCustomRoot]>=0 && !std::getenv("GEA_MACOS_REPLAY_PLAN")) gea::embedded::ui::Tree::instance().pointerHover(-1,-1);
  [super mouseExited:event];
 }
 - (void)dealloc {
  if (self.geaCursorMonitor) [NSEvent removeMonitor:self.geaCursorMonitor];
 }
 - (void)geaPollGamepad {
- if (!NSApp.isActive || !self.window.isKeyWindow || geaCustomInputRoot()<0) {
+ if (!NSApp.isActive || !self.window.isKeyWindow || [self geaCustomRoot]<0) {
   self.geaGamepadButtons=0; self.geaGamepadRepeat=0; return;
  }
  GCController *controller=nil;
@@ -261,17 +269,23 @@ static bool geaOwnsContourPress(int x, int y) {
  for(int i=0;i<15;i++) if(pressed & (1u<<i)) [self geaSendKey:2000+i];
 }
 - (BOOL)isFlipped { return NO; }
-- (BOOL)acceptsFirstResponder { return geaKeyboardInputRoot()>=0; }
-- (BOOL)becomeFirstResponder {const BOOL accepted=[super becomeFirstResponder];if(accepted)gea::macos::nativeRootFocusChanged(self,true,geaKeyboardTarget(geaKeyboardInputRoot()));return accepted;}
+- (BOOL)acceptsFirstResponder { return [self geaInputRoot]>=0; }
+- (BOOL)becomeFirstResponder {const BOOL accepted=[super becomeFirstResponder];if(accepted)gea::macos::nativeRootFocusChanged(self,true,geaKeyboardTarget([self geaInputRoot]));return accepted;}
 - (BOOL)resignFirstResponder {const BOOL accepted=[super resignFirstResponder];if(accepted)gea::macos::nativeRootFocusChanged(self,false,-1);return accepted;}
 
 - (BOOL)geaDispatchKey:(gea::framework::events::PointerEvent &)event {
- const int root=geaKeyboardInputRoot();if(root<0)return NO;
- event.targetId=geaKeyboardTarget(root);
+ const int root=[self geaInputRoot];if(root<0)return NO;
+ // With no focused input inside it, the mounted root leaves the target to the
+ // engine, which aims at the app's own element so its onKeyDown runs; aiming
+ // at the mount container skipped every app-level key handler. A `<window>`
+ // aims at its own first element the same way, then the window itself.
+ int target=geaKeyboardTarget(root);
+ if(self.geaHostedRoot>=0 && target==root){const int first=gea::embedded::ui::Tree::instance().firstChildOf(root);if(first>=0)target=first;}
+ event.targetId=(self.geaHostedRoot<0 && geaCustomInputRoot()<0 && target==root)?-1:target;
  event.target=gea::framework::events::EventTarget(event.targetId);
  event.currentTargetId=root;
  event.currentTarget=gea::framework::events::EventTarget(root);
- gea::embedded::ui::dispatchRootKeyEvent(event, geaCustomInputRoot()>=0);
+ gea::embedded::ui::dispatchRootKeyEvent(event, [self geaCustomRoot]>=0);
  return event.defaultPrevented;
 }
 - (void)geaSendKey:(int)code {
@@ -280,15 +294,15 @@ static bool geaOwnsContourPress(int x, int y) {
  [self geaDispatchKey:event];
 }
 - (void)keyDown:(NSEvent *)native {
- if(geaKeyboardInputRoot()<0){[super keyDown:native];return;}
+ if([self geaInputRoot]<0){[super keyDown:native];return;}
  auto event=geaNativeKey(native,[self hasMarkedText],false);
  // Preserve the app-owned editor's historical select-all command only there.
- const bool selectAll=geaCustomInputRoot()>=0 && event.metaKey && event.key=="a";
+ const bool selectAll=[self geaCustomRoot]>=0 && event.metaKey && event.key=="a";
  if(selectAll)event.keyCode=1001;
  if([self geaDispatchKey:event] || selectAll)return;
  // Ordinary native text controls own AppKit text services themselves. Only
  // the explicit app-owned editor root interprets text into Gea attributes.
- if(geaCustomInputRoot()<0) {
+ if([self geaCustomRoot]<0) {
   // Unhandled navigation and commands retain AppKit's responder defaults.
   // Handled Gea events returned above and cannot also move native focus.
   if(native.keyCode==48) {
@@ -302,12 +316,12 @@ static bool geaOwnsContourPress(int x, int y) {
  @finally { self.geaInterpretingDispatchedKey=NO; }
 }
 - (void)keyUp:(NSEvent *)native {
- if(geaKeyboardInputRoot()<0){[super keyUp:native];return;}
+ if([self geaInputRoot]<0){[super keyUp:native];return;}
  auto event=geaNativeKey(native,[self hasMarkedText],true);
  [self geaDispatchKey:event];
 }
 - (void)insertText:(id)text replacementRange:(NSRange)range {
- (void)range;const int root=geaCustomInputRoot();if(root<0)return;
+ (void)range;const int root=[self geaCustomRoot];if(root<0)return;
  NSString *value=[text isKindOfClass:[NSAttributedString class]]?[text string]:text;
  auto &tree=gea::embedded::ui::Tree::instance();
  tree.setAttribute(root,"value",value.UTF8String?:"");
@@ -331,7 +345,7 @@ static bool geaOwnsContourPress(int x, int y) {
 }
 - (void)paste:(id)sender { (void)sender;NSString *value=[[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];if(value)[self insertText:value replacementRange:NSMakeRange(NSNotFound,0)]; }
 - (void)copy:(id)sender {
- (void)sender;const int root=geaCustomInputRoot();if(root<0)return;
+ (void)sender;const int root=[self geaCustomRoot];if(root<0)return;
  NSString *text=[NSString stringWithUTF8String:gea::embedded::ui::Tree::instance().getAttribute(root,"data-gea-selected-text")];
  if(text.length){NSPasteboard *board=[NSPasteboard generalPasteboard];[board clearContents];[board setString:text forType:NSPasteboardTypeString];}
 }
@@ -355,6 +369,17 @@ static bool geaOwnsContourPress(int x, int y) {
 static void installStorageProviders()
 {
 	gea::platform::storage::setMountProvider(+[]() { return true; });
+	// A Mac has no card: "/sdcard" is the app's own data directory, the same
+	// folder `Files.dataDirectory()` names (on a board both are "/sdcard"), so
+	// recordings, caches and app files written there land in Application
+	// Support/<app name>. Files the app ships stay readable through the read
+	// provider below.
+	gea::platform::storage::setPathProvider(+[](const std::string &path) -> std::string {
+		if (path != "/sdcard" && !path.starts_with("/sdcard/")) return path;
+		const std::string root = gea::host::Files.dataDirectory();
+		if (root.empty()) return path;
+		return root + path.substr(7);
+	});
 	gea::platform::storage::setReadPathProvider(+[](const std::string &path) -> std::string {
 		if (!path.starts_with("/sdcard/")) return path;
 		NSString *relative = [NSString stringWithUTF8String:path.c_str() + 1];
@@ -517,6 +542,8 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 		if ([parsed isKindOfClass:[NSDictionary class]]) {
 			NSDictionary *cfg = parsed;
 			NSDictionary *win = cfg[@"window"] ?: cfg;
+			id dpr = cfg[@"cssDevicePixelRatio"];
+			if ([dpr respondsToSelector:@selector(doubleValue)] && [dpr doubleValue] > 0) gMacosCssDevicePixelRatio = [dpr doubleValue];
 			id w = win[@"width"];   if ([w respondsToSelector:@selector(intValue)]) winW = [w intValue];
 			id h = win[@"height"];  if ([h respondsToSelector:@selector(intValue)]) winH = [h intValue];
 			id mw = win[@"minWidth"];  if ([mw respondsToSelector:@selector(intValue)]) minW = [mw intValue];
@@ -575,7 +602,8 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	// steady clock (time since boot) while frames pass time since launch,
 	// and its deadline never arrives.
 	gea::host::runAnimationFrameCallbacks(gea_embedded_now_ms());
-	gea::framework::app::Application::init(static_cast<int>(size.width), static_cast<int>(size.height));
+	gea::framework::app::Application::init(static_cast<int>(size.width), static_cast<int>(size.height),
+	                                       gMacosCssDevicePixelRatio);
 	gea_macos_smoke_log("[gea-macos] after Application::init");
 
 	// If the app's mounted root is a <glass-split>, swap the flat content view
@@ -776,14 +804,21 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 
 	// Native split-shell apps: each pane lays out + syncs against its own
 	// resizable AppKit container. Skip the flat single-view path entirely.
+	// `<window>` elements (macos_windows.mm): while any is mounted, every root
+	// -- this window's and each `<window>`'s -- lays out and renders together.
+	NSSize size = self.rootView.bounds.size;
+	const int w = static_cast<int>(size.width);
+	const int h = static_cast<int>(size.height);
+	[GeaWindows reconcile];
+	if ([GeaWindows hasWindows]) {
+		[GeaWindows layoutAndSyncMainView:self.rootView mainShell:self.splitShell mainRoot:root];
+		if (self.splitShell) return;
+	} else {
 	if (self.splitShell) {
 		[self.splitShell layoutAndSync];
 		return;
 	}
 
-	NSSize size = self.rootView.bounds.size;
-	const int w = static_cast<int>(size.width);
-	const int h = static_cast<int>(size.height);
 	// macOS target convention: the mounted root view fills the window. This
 	// gives apps a viewport that tracks resize without per-app code; if an
 	// app wants different sizing it puts a sized child inside the root.
@@ -791,6 +826,7 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	gea::embedded::ui::NodeHandle(root).style().height(h);
 	tree.computeLayout(root, w, h);
 	gea::macos::MacosRenderer::instance().sync(self.rootView, root);
+	}
 
 
  // Opt-in deterministic Gea event replay for recorded demos. No OS events or
@@ -827,7 +863,12 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
    if (pending && ++settleFrames >= 3) {
     NSString *expected = pending[@"expect"];
     std::string text;
-    for (int i=0;i<tree.nodeCount();++i) { text += tree.node(i).text; text += " "; }
+    // With `window`, `expect` reads only that `<window>`'s subtree.
+    const int expectScope = pending[@"window"] ? [GeaWindows nodeForWindow:[GeaWindows windowNamed:[pending[@"window"] description]]] : -1;
+    for (int i=0;i<tree.nodeCount();++i) {
+     if (expectScope >= 0) { int a=i; while (a>=0 && a!=expectScope) a=tree.node(a).parent; if (a<0) continue; }
+     text += tree.node(i).text; text += " ";
+    }
     if (expected.length && text.find(expected.UTF8String) == std::string::npos) replayFail([NSString stringWithFormat:@"Step %@ did not show %@", pending[@"label"], expected]);
     if (NSDictionary *check=pending[@"expectTextIn"]) {
      auto subtreeText = [&](auto &&visit, int node) -> std::string {
@@ -845,26 +886,164 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
      }
      if(!matched) replayFail([NSString stringWithFormat:@"Step %@ did not show %@ in %@",pending[@"label"],check[@"contains"],check[@"class"]]);
     }
-    replayLog(@{@"verified":pending[@"label"], @"elapsed":@(elapsed)});
+    replayLog(@{@"verified":pending[@"label"] ?: @"", @"elapsed":@(elapsed)});
     pending = nil;
    }
    if (!pending && nextStep < steps.count && elapsed >= [steps[nextStep][@"at"] doubleValue]) {
     NSDictionary *step = steps[nextStep++];
     using gea::framework::events::PointerEvent;
     using gea::framework::events::PointerEventType;
-    if (NSString *text = step[@"text"]) {
+    // `window` (a `<window>`'s title, or its index in opening order) aims a
+    // click, key, wheel or text step at that window instead of the main one.
+    NSWindow *stepWindow = self.window;
+    NSView *stepRoot = self.rootView;
+    int stepWindowNode = -1;
+    if (id windowName = step[@"window"]) {
+     stepWindow = [GeaWindows windowNamed:[windowName description]];
+     if (!stepWindow) replayFail([NSString stringWithFormat:@"No window %@ for %@", windowName, step[@"label"]]);
+     stepRoot = stepWindow.contentView;
+     stepWindowNode = [GeaWindows nodeForWindow:stepWindow];
+    }
+    if ([step[@"kind"] isEqual:@"windows"]) {
+     // Logs every open `<window>`: title, windowNumber, size, visible, key.
+     // `policy` is the activation policy: "regular" (Dock icon) or "accessory".
+     replayLog(@{@"windows":[GeaWindows describe], @"label":step[@"label"] ?: @"",
+                 @"policy":NSApp.activationPolicy==NSApplicationActivationPolicyRegular ? @"regular" : @"accessory"});
+    } else if ([step[@"kind"] isEqual:@"dragWindow"]) {
+     // A drag from (x,y) by (dx,dy) points: the point must be on a
+     // `data-window-drag` area (as a real drag's would); the window then moves
+     // as performWindowDragWithEvent moves it.
+     if (!step[@"window"]) replayFail(@"dragWindow needs a window");
+     const int x=[step[@"x"] intValue], y=[step[@"y"] intValue];
+     const NSPoint inWindow=[stepRoot convertPoint:NSMakePoint(x,stepRoot.bounds.size.height-y) toView:nil];
+     const int node=gea::macos::nodeAtWindowPoint(stepWindow,inWindow,nullptr,nullptr);
+     const int drag=node>=0 ? [GeaWindows windowDragElementForNode:node window:stepWindow] : -1;
+     if (drag<0) replayFail([NSString stringWithFormat:@"No drag area under %@",step[@"label"]]);
+     const NSPoint origin=stepWindow.frame.origin;
+     [stepWindow setFrameOrigin:NSMakePoint(origin.x+[step[@"dx"] doubleValue],origin.y-[step[@"dy"] doubleValue])];
+     replayLog(@{@"drag":step[@"label"] ?: @"", @"element":@(drag)});
+    } else if ([step[@"kind"] isEqual:@"resizeWindow"]) {
+     // A new content size, as a resize drag ending there.
+     if (!step[@"window"]) replayFail(@"resizeWindow needs a window");
+     [stepWindow setContentSize:NSMakeSize([step[@"width"] doubleValue],[step[@"height"] doubleValue])];
+    } else if ([step[@"kind"] isEqual:@"closeWindow"]) {
+     // The window's close button, as clicked.
+     if (!step[@"window"]) replayFail(@"closeWindow needs a window");
+     [stepWindow performClose:nil];
+    } else if (NSNumber *keyCode = step[@"keyCode"]) {
+     // A real key press through the window, as AppKit delivers one: it reaches
+     // whichever view holds the keyboard, then the app's key listeners.
+     NSString *characters = step[@"characters"] ?: @"";
+     for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      NSEvent *native=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:stepWindow.windowNumber context:nil characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:keyCode.unsignedShortValue];
+      [stepWindow sendEvent:native];
+     }
+    } else if ([step[@"kind"] isEqual:@"statusMenu"]) {
+     // The menu bar icon's right-click menu, as clicked: shows it: logs its
+     // items, then (with `choose`) picks the one with that title through its
+     // own target/action, exactly as a click in the open menu does.
+     NSMenu *menu=(__bridge NSMenu *)gea::host::menu_bar_platform::nativeSecondaryMenu();
+     if (!menu) replayFail(@"No menu bar menu");
+     NSMutableArray *items=[NSMutableArray array];
+     for (NSMenuItem *item in menu.itemArray)
+      [items addObject:item.isSeparatorItem ? @"---" : [NSString stringWithFormat:@"%@%@%@", item.title, item.enabled ? @"" : @" (disabled)", item.keyEquivalent.length ? [@" key:" stringByAppendingString:item.keyEquivalent] : @""]];
+     replayLog(@{@"statusMenu":step[@"label"] ?: @"", @"items":items});
+     if (NSString *choose=step[@"choose"]) {
+      const NSInteger index=[menu indexOfItemWithTitle:choose];
+      if (index<0) replayFail([NSString stringWithFormat:@"Menu has no %@",choose]);
+      [menu performActionForItemAtIndex:index];
+     }
+    } else if ([step[@"kind"] isEqual:@"wheel"]) {
+     // A trackpad/mouse-wheel scroll at (x,y): a real scroll-wheel NSEvent
+     // through the same bridge the app-wide scroll monitor uses, then -- unless
+     // a `wheel` listener called preventDefault() -- on to the view under the
+     // point, whose responder chain reaches the enclosing NSScrollView.
+     // deltaX/deltaY use the DOM convention (positive deltaY scrolls down);
+     // phase/momentumPhase: "mayBegin"|"began"|"changed"|"ended"|"cancelled".
+     const int x=[step[@"x"] intValue], y=[step[@"y"] intValue];
+     const double dx=[step[@"deltaX"] doubleValue], dy=[step[@"deltaY"] doubleValue];
+     auto scrollPhase=[](NSString *name) -> int64_t {
+      if ([name isEqual:@"mayBegin"]) return kCGScrollPhaseMayBegin;
+      if ([name isEqual:@"began"]) return kCGScrollPhaseBegan;
+      if ([name isEqual:@"changed"]) return kCGScrollPhaseChanged;
+      if ([name isEqual:@"ended"]) return kCGScrollPhaseEnded;
+      if ([name isEqual:@"cancelled"]) return kCGScrollPhaseCancelled;
+      return 0;
+     };
+     auto momentumPhase=[](NSString *name) -> int64_t {
+      if ([name isEqual:@"began"]) return kCGMomentumScrollPhaseBegin;
+      if ([name isEqual:@"changed"]) return kCGMomentumScrollPhaseContinue;
+      if ([name isEqual:@"ended"] || [name isEqual:@"cancelled"]) return kCGMomentumScrollPhaseEnd;
+      return kCGMomentumScrollPhaseNone;
+     };
+     const NSPoint inRoot=NSMakePoint(x,stepRoot.bounds.size.height-y);
+     const NSPoint inWindow=[stepRoot convertPoint:inRoot toView:nil];
+     CGEventRef cg=CGEventCreateScrollWheelEvent2(nullptr,kCGScrollEventUnitPixel,2,static_cast<int32_t>(std::lround(-dy)),static_cast<int32_t>(std::lround(-dx)),0);
+     CGEventSetIntegerValueField(cg,kCGScrollWheelEventIsContinuous,1);
+     CGEventSetDoubleValueField(cg,kCGScrollWheelEventPointDeltaAxis1,-dy);
+     CGEventSetDoubleValueField(cg,kCGScrollWheelEventPointDeltaAxis2,-dx);
+     CGEventSetDoubleValueField(cg,kCGScrollWheelEventFixedPtDeltaAxis1,-dy);
+     CGEventSetDoubleValueField(cg,kCGScrollWheelEventFixedPtDeltaAxis2,-dx);
+     CGEventSetIntegerValueField(cg,kCGScrollWheelEventScrollPhase,scrollPhase(step[@"phase"]));
+     CGEventSetIntegerValueField(cg,kCGScrollWheelEventMomentumPhase,momentumPhase(step[@"momentumPhase"]));
+     const NSPoint onScreen=[stepWindow convertPointToScreen:inWindow];
+     const CGFloat primaryHeight=NSScreen.screens.firstObject.frame.size.height;
+     CGEventSetLocation(cg,CGPointMake(onScreen.x,primaryHeight-onScreen.y));
+     NSEvent *native=[NSEvent eventWithCGEvent:cg];
+     CFRelease(cg);
+     const bool consumed=gea::macos::dispatchWheelEvent(native,stepWindow,inWindow);
+     if (!consumed) {
+      NSView *hit=[stepRoot hitTest:[stepRoot convertPoint:inRoot toView:stepRoot.superview]];
+      [hit scrollWheel:native];
+     }
+     replayLog(@{@"wheel":step[@"label"] ?: @"", @"consumed":@(consumed)});
+    } else if (step[@"text"] && stepWindowNode >= 0) {
+     // A `<window>`'s first text field takes the text, through its onInput.
+     int field=-1;
+     for (int i=0;i<tree.nodeCount() && field<0;++i) {
+      const char *tag=tree.tagName(i);
+      if (!tag || (std::strcmp(tag,"input")!=0 && std::strcmp(tag,"textarea")!=0)) continue;
+      for (int a=i;a>=0;a=tree.node(a).parent) if (a==stepWindowNode) { field=i; break; }
+     }
+     if (field<0 || gea_macos_fire_input_for_node(field,[step[@"text"] UTF8String])<0) replayFail([NSString stringWithFormat:@"No text field in window %@",step[@"window"]]);
+    } else if (NSString *text = step[@"text"]) {
      const int inputRoot = geaCustomInputRoot();
      if (inputRoot < 0) replayFail(@"No Gea input root");
      tree.setAttribute(inputRoot,"value",text.UTF8String);
      PointerEvent event; event.type=PointerEventType::Input; event.targetId=inputRoot; tree.dispatchEvent(event);
+    } else if (stepWindowNode >= 0) {
+     // A click in a `<window>`, at (x,y) from its content area's top left:
+     // the view under the point names the target, as a real click's does.
+     const int x=[step[@"x"] intValue], y=[step[@"y"] intValue];
+     const NSPoint inWindow=[stepRoot convertPoint:NSMakePoint(x,stepRoot.bounds.size.height-y) toView:nil];
+     int treeX=0, treeY=0;
+     const int target=gea::macos::nodeAtWindowPoint(stepWindow,inWindow,&treeX,&treeY);
+     int ancestor=target;
+     NSString *targetClass=step[@"target"];
+     const std::string expected=targetClass ? targetClass.UTF8String : "";
+     while (ancestor>=0 && tree.className(ancestor).find(expected)==std::string::npos) ancestor=tree.node(ancestor).parent;
+     if (target<0 || ancestor<0) replayFail([NSString stringWithFormat:@"Wrong hit target for %@",step[@"label"]]);
+     if (stepWindow.firstResponder!=stepRoot && stepRoot.acceptsFirstResponder) [stepWindow makeFirstResponder:stepRoot];
+     for (auto phase : {PointerEventType::TouchStart,PointerEventType::TouchEnd,PointerEventType::Click}) {
+      PointerEvent event; event.type=phase; event.targetId=target; event.pointerId=1;
+      event.x=treeX; event.y=treeY; event.clientX=treeX; event.clientY=treeY; event.pageX=treeX; event.pageY=treeY;
+      tree.dispatchEvent(event);
+     }
+     // A `data-window-action` control then closes, minimizes or zooms the window.
+     if ([GeaWindows performWindowActionForNode:target window:stepWindow]) replayLog(@{@"windowAction":step[@"label"] ?: @""});
     } else {
      const int x=[step[@"x"] intValue], y=[step[@"y"] intValue];
      NSPoint point=NSMakePoint(x,self.rootView.bounds.size.height-y);
      NSView *hit=[self.rootView hitTest:[self.rootView convertPoint:point toView:self.rootView.superview]];
      int target=gea::macos::nodeIdForView(hit), ancestor=target;
-     const std::string expected=[step[@"target"] UTF8String];
+     // `target` (a class the hit node or an ancestor carries) is optional; without it any hit passes.
+     NSString *targetClass=step[@"target"];
+     const std::string expected=targetClass ? targetClass.UTF8String : "";
      while (ancestor>=0 && tree.className(ancestor).find(expected)==std::string::npos) ancestor=tree.node(ancestor).parent;
      if (target<0 || ancestor<0) replayFail([NSString stringWithFormat:@"Wrong hit target for %@",step[@"label"]]);
+     // A click leaves the keyboard with the root, as the click recognizer does.
+     if (geaCustomInputRoot()<0 && self.window.firstResponder!=self.rootView && self.rootView.acceptsFirstResponder)
+      [self.window makeFirstResponder:self.rootView];
      tree.pointerHover(x,y);
      if (!geaOwnsContourPress(x,y)) tree.pointerDown(x,y);
      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -876,7 +1055,7 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
       tree.dispatchEvent(event);
      }
     }
-    replayLog(@{@"action":step[@"label"], @"elapsed":@(elapsed), @"index":@(nextStep-1)});
+    replayLog(@{@"action":step[@"label"] ?: @"", @"elapsed":@(elapsed), @"index":@(nextStep-1)});
     pending=step; settleFrames=0;
    }
   }
@@ -951,10 +1130,29 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	}
 }
 
+// While the main window is hidden (a menu bar app's closed panel), an open
+// `<window>` element's display link drives frames (macos_windows.mm).
+- (BOOL)geaAuxiliaryWindowDrivesFrames
+{
+	if (@available(macOS 14.0, *)) return [GeaWindows anyVisible];
+	return NO;
+}
+
+// A Dock icon click brings the `<window>` elements back.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible
+{
+	(void)sender;
+	(void)visible;
+	if ([GeaWindows hasWindows]) [GeaWindows showAll];
+	return YES;
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender
 {
 	(void)sender;
 	if (gea::macos::thermalright::enabled()) return NO;
+	// A menu bar app hides its only window whenever the panel closes; that is not a quit.
+	if (gea::host::MenuBar.active()) return NO;
 	return YES;
 }
 
@@ -989,8 +1187,9 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 		    (width != gea::embedded::ui::Document::preferredMountWidth() ||
 		     height != gea::embedded::ui::Document::preferredMountHeight())) {
 			gea::embedded::ui::Document::setPreferredMountSize(width, height);
-			// AppKit layout uses points; a CSS px is one point, including on Retina.
-			gea::embedded::ui::setViewportMetrics(width, height, 1.0);
+			// AppKit layout uses points; a CSS px is `cssDevicePixelRatio` points
+			// (one by default), whatever the screen's backing scale.
+			gea::embedded::ui::setViewportMetrics(width, height, gMacosCssDevicePixelRatio);
 		}
 	}
 	gea::embedded::ui::dispatchWindowLifecycleEvent(gea::framework::events::PointerEventType::WindowResize);

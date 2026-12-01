@@ -872,7 +872,9 @@ NODE
   hooksText='#pragma once
 #ifdef __cplusplus
 extern "C" void gea_debugger_note_listener(int node, const char *type, void *const *sites, int count);
+extern "C" void gea_ui_note_delegated_listener(int node, const char *type);
 #define GEA_JSX_NODE_LISTENER_HOOK(node, type) do { \
+  gea_ui_note_delegated_listener((node), (type)); \
   _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wframe-address\"") \
   void *const geaDebuggerSites[] = {__builtin_return_address(1), __builtin_return_address(2), \
                                     __builtin_return_address(3), __builtin_return_address(4)}; \
@@ -1026,6 +1028,7 @@ MM_SOURCES=(
   "$ROOT_DIR/targets/macos/main/macos_main.mm"
   "$ROOT_DIR/targets/macos/main/appkit_host.mm"
   "$ROOT_DIR/targets/macos/main/macos_native_shell.mm"
+  "$ROOT_DIR/targets/macos/main/macos_windows.mm"
   "$ROOT_DIR/targets/macos/main/macos_display.mm"
   "$ROOT_DIR/targets/macos/main/macos_timers.mm"
   "$ROOT_DIR/targets/macos/main/macos_renderer.mm"
@@ -1038,6 +1041,7 @@ MM_SOURCES=(
   "$ROOT_DIR/targets/macos/main/macos_device_control.mm"
   "$ROOT_DIR/targets/macos/main/macos_host_device_control.mm"
   "$ROOT_DIR/targets/macos/main/macos_network.mm"
+  "$ROOT_DIR/targets/macos/main/macos_microphone.mm"
 )
 if [[ "$GEAOS_BUILD" == "1" ]]; then
   MM_SOURCES+=("$ROOT_DIR/targets/macos/main/macos_app_platform.mm")
@@ -2191,11 +2195,26 @@ if [[ -n "$SINGLE_APP_DIR" ]]; then
 fi
 timing_mark resources
 
-# Ad-hoc sign only after an input changed. The completion stamp is deliberately
+# Sign only after an input changed. The completion stamp is deliberately
 # written after codesign so an interrupted resource stage is repaired next run.
+#
+# The identity: GEA_MACOS_SIGN_IDENTITY when set ("-" forces ad hoc), else the
+# keychain's first "Apple Development" certificate, else ad hoc. A certificate
+# gives every build the same designated requirement (bundle id + team), so the
+# privacy permissions a user grants (Bluetooth, microphone) carry over to the
+# next build; an ad-hoc signature is a new identity per build and macOS asks
+# again each time.
+CODESIGN_IDENTITY="${GEA_MACOS_SIGN_IDENTITY:-}"
+if [[ -z "$CODESIGN_IDENTITY" ]]; then
+  CODESIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*/\1/p' | head -n 1)"
+fi
+[[ -n "$CODESIGN_IDENTITY" ]] || CODESIGN_IDENTITY="-"
 CODESIGN_STAMP="$BUILD_DIR/codesign.complete"
 CODESIGN_NEEDED="$BUNDLE_CONTENT_CHANGED"
 if [[ "$MACOS_PIPELINE_CACHE" == "0" || ! -f "$CODESIGN_STAMP" || ! -d "$APP_BUNDLE/Contents/_CodeSignature" ]]; then
+  CODESIGN_NEEDED=1
+elif [[ "$(cat "$CODESIGN_STAMP")" != "$CODESIGN_IDENTITY" ]]; then
   CODESIGN_NEEDED=1
 elif find "$APP_BUNDLE/Contents" -path "$APP_BUNDLE/Contents/_CodeSignature" -prune -o \
        -type f -newer "$CODESIGN_STAMP" -print -quit | grep -q .; then
@@ -2203,11 +2222,11 @@ elif find "$APP_BUNDLE/Contents" -path "$APP_BUNDLE/Contents/_CodeSignature" -pr
 fi
 if (( CODESIGN_NEEDED != 0 )); then
   rm -f "$CODESIGN_STAMP"
-  if ! codesign --force --sign - "$APP_BUNDLE"; then
+  if ! codesign --force --sign "$CODESIGN_IDENTITY" "$APP_BUNDLE"; then
     echo "Code signing failed for $APP_BUNDLE" >&2
     exit 1
   fi
-  touch "$CODESIGN_STAMP"
+  printf '%s' "$CODESIGN_IDENTITY" > "$CODESIGN_STAMP"
 fi
 timing_mark codesign
 
