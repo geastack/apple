@@ -41,6 +41,10 @@ void gea_watchos_crown(double deltaPoints);
 // Returns 0 when nothing scrolls vertically.
 int gea_watchos_scroll_metrics(double *_Nonnull topPoints, double *_Nonnull maxPoints);
 
+// 1 while a BackgroundSession (WKExtendedRuntimeSession) keeps the app running;
+// the frame loop keeps ticking then, even with the app off screen.
+int gea_watchos_background_active(void);
+
 #ifdef __cplusplus
 }
 #endif

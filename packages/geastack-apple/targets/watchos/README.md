@@ -96,6 +96,33 @@ object is merged over the generated `Info.plist`, as with `macos.json`:
 }
 ```
 
+## Running off screen
+
+A watch app stops when its display sleeps or the wrist turns away. To keep
+running, with sensors and Bluetooth, start a `BackgroundSession` (a
+`WKExtendedRuntimeSession`) while the app is on screen:
+
+```ts
+import { BackgroundSession } from '@geastack/core'
+
+BackgroundSession.start('physical-therapy')
+```
+
+The type must also be listed in `watchos.json`, or `start()` returns false:
+
+```json
+{ "infoPlist": { "WKBackgroundModes": ["physical-therapy"] } }
+```
+
+While a session is active the frame loop keeps ticking off screen. A
+physical-therapy session lasts up to an hour; `state()` reports `expiring` near
+the end and `ended` after, and a new one can start once the app is on screen
+again.
+
+`Accelerometer.attitudeX/Y/Z/W` is Core Motion's attitude in the
+magnetometer-corrected frame (Z up, heading fixed but arbitrary), so it does not
+drift the way an integrated gyroscope does.
+
 ## Limits
 
 - Runtime `gea` apps only. Apple SDK bindings (`@geastack/apple/UIKit` and the
