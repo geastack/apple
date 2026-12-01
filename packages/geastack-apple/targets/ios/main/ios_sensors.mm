@@ -61,7 +61,15 @@ void startMotionUpdates()
 	if (manager.deviceMotionAvailable) {
 		manager.deviceMotionUpdateInterval = kMotionUpdateInterval;
 		if (!manager.deviceMotionActive) {
-			[manager startDeviceMotionUpdates];
+			// The magnetometer-corrected frame keeps the attitude's heading from
+			// drifting (Z vertical, X arbitrary but fixed); gravity, acceleration
+			// and rotation rate are the same in every frame.
+			const CMAttitudeReferenceFrame corrected = CMAttitudeReferenceFrameXArbitraryCorrectedZVertical;
+			if ([CMMotionManager availableAttitudeReferenceFrames] & corrected) {
+				[manager startDeviceMotionUpdatesUsingReferenceFrame:corrected];
+			} else {
+				[manager startDeviceMotionUpdates];
+			}
 		}
 		return;
 	}
@@ -204,6 +212,24 @@ double Accelerometer::gyroscopeZ()
 }
 
 void Accelerometer::setWebTilt(int, int) {}
+
+// Core Motion's attitude turns its device axes into the reference frame. gea's
+// device axes are Core Motion's turned a quarter clockwise about Z (x, y, z) ->
+// (y, -x, z), so the quaternion is composed with that quarter turn back:
+// q_gea = q_cm * (cos 45, 0, 0, sin 45).
+bool attitude(double &w, double &x, double &y, double &z)
+{
+	startMotionUpdates();
+	CMDeviceMotion *motion = motionManager().deviceMotion;
+	if (!motion) return false;
+	const CMQuaternion q = motion.attitude.quaternion;
+	const double s = 0.70710678118654752440;
+	w = s * (q.w - q.z);
+	x = s * (q.x + q.y);
+	y = s * (q.y - q.x);
+	z = s * (q.z + q.w);
+	return true;
+}
 
 }  // namespace gea::platform::sensors
 
