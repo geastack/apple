@@ -8,6 +8,7 @@
 #include "display.h"
 #include "event.h"
 #include "events.h"
+#include "input.h"
 #include "pixel.h"
 #include "ui/style.h"
 #include "ui/tree_internal.h"
@@ -100,6 +101,36 @@ void registerScreenInsetProperties(int width, int height)
 	publish("--gea-screen-radius", insets.radius);
 }
 
+// The system double-tap (thumb and index finger pinched twice) reaches the app
+// as a named board button, so it arrives the way every other hardware button
+// does: a keydown/keyup whose `code` is 'DoubleTap'. Its key alias is Enter
+// because watchOS calls it the primary action, so an app that only listens for
+// Enter already treats it as one.
+int g_double_tap_button = -1;
+
+// Board buttons are queued by the platform and dispatched by core's runtime
+// loop (dispatch_key_input in core/runtime.cpp), which this shell does not
+// compile; the frame below drains the queue the same way.
+void dispatchQueuedKeys()
+{
+	auto &tree = gea::embedded::ui::Tree::instance();
+	gea::framework::input::HardwareKeyEvent key{};
+	while (gea::framework::input::consumeKeyEvent(key)) {
+		gea::framework::events::PointerEvent event{};
+		event.type = key.pressed ? gea::framework::events::PointerEventType::KeyDown : gea::framework::events::PointerEventType::KeyUp;
+		event.keyCode = key.keyCode;
+		if (key.button >= 0) {
+			event.code = gea::framework::input::buttonCode(key.button);
+			const char *alias = gea::framework::input::buttonKey(key.button);
+			event.key = *alias ? alias : "Unidentified";
+		}
+		event.bubbles = true;
+		event.cancelable = true;
+		event.targetId = tree.activeInputId();
+		gea::embedded::ui::dispatchRootKeyEvent(event);
+	}
+}
+
 }  // namespace
 
 extern "C" void gea_watchos_start(int widthPx, int heightPx, double scale)
@@ -111,6 +142,7 @@ extern "C" void gea_watchos_start(int widthPx, int heightPx, double scale)
 	g_height_px = heightPx;
 	g_scale = scale > 0 ? scale : 1.0;
 	gea_ios_display_set_viewport_size(widthPx, heightPx);
+	g_double_tap_button = gea::framework::input::registerButton("DoubleTap", "Enter", 13);
 	gea::platform::display::Display::init();
 	registerScreenInsetProperties(widthPx, heightPx);
 	// The canvas is physical pixels, so `100vw` is the full screen and text is
@@ -125,6 +157,7 @@ extern "C" int gea_watchos_frame(void)
 {
 	if (!g_started) return 0;
 	const int nowMs = gea_embedded_now_ms();
+	dispatchQueuedKeys();
 	gea::framework::app::Application::frame(nowMs);
 	// Drive the CSS animation clock the way the embedded runtime loop
 	// (core/runtime.cpp) and macos_main.mm do; this shell does not compile that
@@ -221,4 +254,11 @@ extern "C" int gea_watchos_scroll_metrics(double *topPoints, double *maxPoints)
 	*topPoints = top / g_scale;
 	*maxPoints = max / g_scale;
 	return 1;
+}
+
+extern "C" void gea_watchos_double_tap(void)
+{
+	if (!g_started || g_double_tap_button < 0) return;
+	gea::framework::input::queueButton(g_double_tap_button, true);
+	gea::framework::input::queueButton(g_double_tap_button, false);
 }

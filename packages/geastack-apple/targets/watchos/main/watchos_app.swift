@@ -71,6 +71,11 @@ final class GeaWatchHost: ObservableObject {
 		touch(GeaWatchTouchUp, at: point)
 	}
 
+	func doubleTap() {
+		gea_watchos_double_tap()
+		tick()
+	}
+
 	func crown(to offset: Double) {
 		let delta = offset - lastCrownOffset
 		lastCrownOffset = offset
@@ -125,6 +130,7 @@ struct GeaWatchRootView: View {
 				}
 			}
 			.frame(width: geometry.size.width, height: geometry.size.height)
+			.background { GeaWatchDoubleTap(action: host.doubleTap) }
 			.contentShape(Rectangle())
 			.gesture(
 				DragGesture(minimumDistance: 0, coordinateSpace: .local)
@@ -145,5 +151,21 @@ struct GeaWatchRootView: View {
 		}
 		.ignoresSafeArea()
 		.onChange(of: scenePhase) { _, phase in host.setActive(phase == .active) }
+	}
+}
+
+// watchOS hands the double-tap gesture to apps only as the primary action of a
+// control marked with handGestureShortcut; there is no raw event. This control
+// sits behind the canvas, which takes every touch, so the gesture is the only
+// way to trigger it.
+struct GeaWatchDoubleTap: View {
+	let action: () -> Void
+
+	var body: some View {
+		if #available(watchOS 11.0, *) {
+			Button(action: action) { Color.clear }
+				.buttonStyle(.plain)
+				.handGestureShortcut(.primaryAction)
+		}
 	}
 }
