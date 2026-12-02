@@ -123,6 +123,21 @@ again.
 magnetometer-corrected frame (Z up, heading fixed but arbitrary), so it does not
 drift the way an integrated gyroscope does.
 
+## Double tap
+
+On watches with the double-tap gesture (Series 9, Ultra 2 and later, watchOS
+11), pinching the thumb and index finger together twice reaches the app as a
+board button named `DoubleTap`: a `keydown` then `keyup` whose `code` is
+`'DoubleTap'` and whose key alias is `Enter`, since watchOS calls it the
+primary action. Listen at the root:
+
+```tsx
+<div onKeyDown={(event) => { if (event.code === 'DoubleTap') select() }}>
+```
+
+`Buttons` lists it once the app has started. watchOS only delivers the gesture
+while the app is on screen.
+
 ## Limits
 
 - Runtime `gea` apps only. Apple SDK bindings (`@geastack/apple/UIKit` and the
