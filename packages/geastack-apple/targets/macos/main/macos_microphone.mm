@@ -14,10 +14,13 @@
 // input devices (deviceId = the device's persistent UID), and
 // `getUserMedia({ audio: { deviceId } })` points the engine's input unit at
 // that device. An unknown or unplugged id falls back to the system default.
+// `channel` (a Gea extension) records only that input channel of a multi-channel
+// interface; without it the converter mixes every channel down to mono.
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <unordered_set>
 #include <vector>
@@ -44,6 +47,19 @@ bool hasInputStreams(AudioObjectID device) {
                                      kAudioObjectPropertyElementMain};
   UInt32 size = 0;
   return AudioObjectGetPropertyDataSize(device, &address, 0, nullptr, &size) == noErr && size > 0;
+}
+
+double inputChannelCount(AudioObjectID device) {
+  AudioObjectPropertyAddress address{kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput,
+                                     kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  if (AudioObjectGetPropertyDataSize(device, &address, 0, nullptr, &size) != noErr || size == 0) return 0;
+  std::vector<unsigned char> storage(size);
+  auto *list = reinterpret_cast<AudioBufferList *>(storage.data());
+  if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, list) != noErr) return 0;
+  UInt32 channels = 0;
+  for (UInt32 i = 0; i < list->mNumberBuffers; ++i) channels += list->mBuffers[i].mNumberChannels;
+  return channels;
 }
 
 std::vector<AudioObjectID> allDevices() {
@@ -79,6 +95,7 @@ AudioObjectID inputWithUid(const std::string &uid) {
 
 AVAudioEngine *capture;
 std::string captureDevice;
+int captureChannel = -1;
 std::unordered_set<NativeMediaTrackHandle> tracks;
 std::mutex tracksMutex;
 bool requestingPermission = false;
@@ -94,6 +111,7 @@ void stopCapture() {
   [capture stop];
   capture = nil;
   captureDevice.clear();
+  captureChannel = -1;
 }
 
 void startCapture() {
@@ -117,17 +135,37 @@ void startCapture() {
                                                            sampleRate:sampleRate
                                                              channels:1
                                                           interleaved:YES];
+  // One channel of the device: the tap's buffer is non-interleaved float, so that channel is copied out as a
+  // mono buffer and only it is converted. A channel the device lacks falls back to the mixdown.
+  const int wantedChannel = requested_input_channel();
+  const bool pickChannel = wantedChannel >= 0 && (AVAudioChannelCount)wantedChannel < source.channelCount &&
+                           source.commonFormat == AVAudioPCMFormatFloat32 && !source.interleaved;
+  if (wantedChannel >= 0 && !pickChannel)
+    std::fprintf(stderr, "[gea macos] microphone: channel %d is not available; mixing every channel\n", wantedChannel + 1);
+  AVAudioFormat *mono = pickChannel && source.sampleRate > 0
+                            ? [[AVAudioFormat alloc] initStandardFormatWithSampleRate:source.sampleRate channels:1]
+                            : nil;
+  AVAudioFormat *convertFrom = mono ?: source;
   AVAudioConverter *converter = source.sampleRate > 0 && source.channelCount
-                                    ? [[AVAudioConverter alloc] initFromFormat:source toFormat:format]
+                                    ? [[AVAudioConverter alloc] initFromFormat:convertFrom toFormat:format]
                                     : nil;
   if (!converter) {
     std::fprintf(stderr, "[gea macos] microphone: no input device\n");
     return;
   }
+  const AVAudioChannelCount channelIndex = pickChannel ? (AVAudioChannelCount)wantedChannel : 0;
   [input installTapOnBus:0
               bufferSize:2048
                   format:source
                    block:^(AVAudioPCMBuffer *buffer, AVAudioTime *) {
+                     AVAudioPCMBuffer *from = buffer;
+                     if (mono) {
+                       from = [[AVAudioPCMBuffer alloc] initWithPCMFormat:mono frameCapacity:buffer.frameLength];
+                       if (!from || !buffer.floatChannelData) return;
+                       std::memcpy(from.floatChannelData[0], buffer.floatChannelData[channelIndex],
+                                   sizeof(float) * buffer.frameLength);
+                       from.frameLength = buffer.frameLength;
+                     }
                      auto capacity = (AVAudioFrameCount)(buffer.frameLength * sampleRate / source.sampleRate) + 32;
                      AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:capacity];
                      __block BOOL sent = NO;
@@ -137,7 +175,7 @@ void startCapture() {
                                *status = sent ? AVAudioConverterInputStatus_NoDataNow : AVAudioConverterInputStatus_HaveData;
                                if (sent) return nil;
                                sent = YES;
-                               return buffer;
+                               return from;
                              }];
                      if (!pcm.frameLength) return;
                      std::lock_guard lock(tracksMutex);
@@ -151,6 +189,7 @@ void startCapture() {
   }
   capture = engine;
   captureDevice = wanted;
+  captureChannel = wantedChannel;
 }
 
 void requestCapture() {
@@ -202,6 +241,7 @@ std::vector<MediaDeviceInfo> platform_input_devices() {
     if (info.deviceId.empty()) continue;
     std::string model = stringProperty(device, kAudioDevicePropertyModelUID);
     info.groupId = model.empty() ? info.deviceId : model;
+    info.channelCount = inputChannelCount(device);
     // The system default first, so enumerate_devices can name the "default" row after it.
     if (device == fallback) out.insert(out.begin(), std::move(info));
     else out.push_back(std::move(info));
@@ -211,7 +251,7 @@ std::vector<MediaDeviceInfo> platform_input_devices() {
 
 void platform_input_device_changed() {
   auto restart = ^{
-    if (!capture || captureDevice == requested_input_device()) return;
+    if (!capture || (captureDevice == requested_input_device() && captureChannel == requested_input_channel())) return;
     stopCapture();
     requestCapture();
   };
