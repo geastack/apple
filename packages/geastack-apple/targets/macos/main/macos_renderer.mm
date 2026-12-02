@@ -1388,6 +1388,56 @@ void dropShapeLayer(NSView *view, const void *key)
 char kShapeMaskKey;    // CAShapeLayer installed as view.layer.mask
 char kShapeFillKey;    // CAShapeLayer painting bg + border when a mask can't be used
 char kShapeStrokeKey;  // CAShapeLayer drawing the border along a non-rect shape
+char kBorderBoxKey;    // CAShapeLayer whose own border draws a uniform border behind the subviews
+
+// A layer this file paints for the view's own box (a border) goes behind the
+// view's subviews and above its background fill: CSS paints an element's
+// border under its content. Appended last, or drawn as the view layer's own
+// borderWidth, it was composited over every subview, so a menu dropped out of
+// a field showed the panel's border line through its items.
+void placeBehindSubviews(NSView *view, CALayer *layer)
+{
+	CALayer *host = view.layer;
+	NSArray<CALayer *> *layers = host.sublayers;
+	NSUInteger firstSubview = layers.count;
+	for (NSView *subview in view.subviews) {
+		const NSUInteger at = subview.layer ? [layers indexOfObjectIdenticalTo:subview.layer] : NSNotFound;
+		if (at != NSNotFound && at < firstSubview) firstSubview = at;
+	}
+	CALayer *fill = objc_getAssociatedObject(view, &kShapeFillKey);
+	const NSUInteger fillAt = fill && fill != layer ? [layers indexOfObjectIdenticalTo:fill] : NSNotFound;
+	const NSUInteger at = [layers indexOfObjectIdenticalTo:layer];
+	if (at != NSNotFound && at < firstSubview && (fillAt == NSNotFound || at > fillAt)) return;
+	if (firstSubview < layers.count) [host insertSublayer:layer below:layers[firstSubview]];
+	else if (fillAt != NSNotFound) [host insertSublayer:layer above:fill];
+	else [host addSublayer:layer];
+}
+
+CAShapeLayer *borderBoxLayer(NSView *view)
+{
+	CAShapeLayer *layer = cachedShapeLayer(view, &kBorderBoxKey);
+	if (!layer.actions[@"borderWidth"]) {
+		NSMutableDictionary *actions = [layer.actions mutableCopy] ?: [NSMutableDictionary dictionary];
+		for (NSString *key in @[ @"borderWidth", @"borderColor", @"cornerRadius", @"frame" ]) actions[key] = [NSNull null];
+		layer.actions = actions;
+	}
+	return layer;
+}
+
+// Runs after applyCornerRadius: the border box follows the view's bounds and
+// uniform corner radius, and gives way where a shape layer took the border over.
+void syncBorderBox(NSView *view)
+{
+	CAShapeLayer *box = objc_getAssociatedObject(view, &kBorderBoxKey);
+	if (!box) return;
+	if (objc_getAssociatedObject(view, &kShapeFillKey) || objc_getAssociatedObject(view, &kShapeStrokeKey)) {
+		dropShapeLayer(view, &kBorderBoxKey);
+		return;
+	}
+	box.frame = view.layer.bounds;
+	if (box.cornerRadius != view.layer.cornerRadius) box.cornerRadius = view.layer.cornerRadius;
+	placeBehindSubviews(view, box);
+}
 char kInsetShadowKey;  // CAShapeLayer casting the inset box-shadow
 
 CGColorRef createStyleCGColor(gea::embedded::ui::style_color_t color, uint8_t alpha)
@@ -1496,7 +1546,7 @@ void applyCornerRadius(NSView *view, const gea::embedded::ui::Node &node, CGFloa
 	if (borderWidth > 0) {
 		view.layer.borderWidth = 0;
 		CAShapeLayer *stroke = cachedShapeLayer(view, &kShapeStrokeKey);
-		if (stroke.superlayer != view.layer) [view.layer addSublayer:stroke];
+		placeBehindSubviews(view, stroke);
 		stroke.frame = bounds;
 		const CGFloat inset = borderWidth * 0.5;
 		CGFloat rx[4];
@@ -1540,7 +1590,7 @@ CAShapeLayer *edgeBorderLayer(NSView *view, int side)
 			actions[key] = [NSNull null];
 		layer.actions = actions;
 	}
-	if (layer.superlayer != view.layer) [view.layer addSublayer:layer];
+	placeBehindSubviews(view, layer);
 	return layer;
 }
 
@@ -2098,18 +2148,22 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 
 	// Border (border_alpha carries the CSS alpha, same as bg_alpha above).
 	// Dashed/dotted and per-side borders are drawn by applyEdgeBorders below.
+	// A uniform border is its own layer behind the subviews (syncBorderBox),
+	// never the view layer's borderWidth, which is composited over them.
+	if (view.layer.borderWidth != 0) view.layer.borderWidth = 0;
 	if (node.style.border_width > 0 && !needsEdgeBorders(node.style)) {
-		view.layer.borderWidth = node.style.border_width;
+		CAShapeLayer *box = borderBoxLayer(view);
+		if (box.borderWidth != node.style.border_width) box.borderWidth = node.style.border_width;
 		CGColor *bc = gea::macos::nativeToCGColor(node.style.border_color);
 		if (node.style.border_alpha != 255) {
 			CGColor *faded = CGColorCreateCopyWithAlpha(bc, node.style.border_alpha / 255.0);
 			CGColorRelease(bc);
 			bc = faded;
 		}
-		view.layer.borderColor = bc;
+		if (!box.borderColor || !CGColorEqualToColor(box.borderColor, bc)) box.borderColor = bc;
 		CGColorRelease(bc);
 	} else {
-		view.layer.borderWidth = 0;
+		dropShapeLayer(view, &kBorderBoxKey);
 	}
 
 	// Corner radius. Uniform circular radii ride layer.cornerRadius; percent
@@ -2119,6 +2173,7 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 	// both are set above.
 	const bool nodeIsBlurred = gea::embedded::ui::rstyle(node.style).filter_blur_radius > 0;
 	applyCornerRadius(view, node, w, h, nodeIsBlurred);
+	syncBorderBox(view);
 	applyEdgeBorders(view, node, w, h);
 	applyBoxShadow(view, node, w, h);
 	applyBackgroundImage(view, node, w, h);
