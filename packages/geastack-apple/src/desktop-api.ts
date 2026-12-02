@@ -177,10 +177,13 @@ void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
   const std::string chosen = response == NSModalResponseOK && panel.URL ? gea::apple::Foundation::fromNSString(panel.URL.path) : std::string();
   if (callback) callback(chosen);
 };
-[NSApp activateIgnoringOtherApps:YES];
-::NSWindow *window = [NSApp keyWindow] ?: [NSApp mainWindow];
-if (window) [panel beginSheetModalForWindow:window completionHandler:finish];
-else [panel beginWithCompletionHandler:finish];`
+// An app-modal panel, run once the click that asked for it has finished: a sheet needs a key window the user
+// can see, and a menu bar app's windows (the hidden status panel, a dashboard that is not key) left it attached
+// nowhere visible. runModal always shows the panel centred and in front.
+dispatch_async(dispatch_get_main_queue(), ^{
+  [NSApp activateIgnoringOtherApps:YES];
+  finish([panel runModal]);
+});`
   }
 ]
 

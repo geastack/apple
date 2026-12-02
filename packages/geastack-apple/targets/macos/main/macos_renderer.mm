@@ -902,13 +902,17 @@ static bool geaDispatchButtonKey(NSButton *button,NSEvent *native,bool up) {
 		const int id = bound.intValue;
 		if (id >= 0 && id < tree.nodeCount() && tree.node(id).computedStyle().pointer_events == 1) return nil;
 	}
-	NSView *hit = [super hitTest:point];
-	if (hit || self.hidden || self.layer.masksToBounds) return hit;
+	if (self.hidden || self.alphaValue <= 0) return nil;
+	const BOOL inside = NSPointInRect(point, self.frame);
+	if (!inside && self.layer.masksToBounds) return nil;
+	// Children topmost first (subviews are sorted in stacking order), each asked even where the point is outside
+	// this frame or theirs: a menu dropped out of a button must win over the waveform or panel drawn beneath it.
+	// AppKit's own hitTest asked the children only inside their parent's frame, so that press went underneath.
 	const NSPoint local = [self convertPoint:point fromView:self.superview];
 	for (NSView *child in self.subviews.reverseObjectEnumerator) {
-		if ((hit = [child hitTest:local])) return hit;
+		if (NSView *hit = [child hitTest:local]) return hit;
 	}
-	return nil;
+	return inside ? self : nil;
 }
 @end
 
