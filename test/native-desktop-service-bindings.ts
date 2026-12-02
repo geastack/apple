@@ -4,6 +4,7 @@
 //! emitted-has: gea::apple::UserNotifications::scheduleNotification
 //! emitted-has: gea::apple::EventKit::events
 //! emitted-has: gea::apple::EventKit::saveEvent
+//! emitted-has: gea::apple::AppKit::showSavePanel
 import '@geastack/core'
 import {
   randomUUID,
@@ -26,7 +27,7 @@ import {
   saveEvent,
   removeEvent
 } from '@geastack/apple/EventKit'
-import { NSStatusBar, NSMenu, NSMenuItem } from '@geastack/apple/AppKit'
+import { NSStatusBar, NSMenu, NSMenuItem, showSavePanel } from '@geastack/apple/AppKit'
 const id = randomUUID()
 const zone = localTimeZone()
 const folder = sharedContainerPath('group.example.test')
@@ -43,6 +44,9 @@ scheduleNotification(id, 'Title', 'Body', 60, (error) => {
   console.log(error)
 })
 cancelNotification(id)
+showSavePanel('note.txt', folder, (path) => {
+  if (path !== '') writeTextFile(path, id)
+})
 const bar = NSStatusBar.systemStatusBar()
 const item = bar.statusItemWithLength(-1)
 const menu = new NSMenu()
