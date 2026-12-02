@@ -63,6 +63,13 @@ the build generates from this package's declarations.
 in use. Menu items use the existing `ObjCTarget`/selector action bridge.
 Remove the item with `removeStatusItem(item)` when finished.
 
+`showSavePanel(suggestedName, directory, (path) => …)`, also from
+`@geastack/apple/AppKit`, shows the standard save sheet over the key window
+(a free-standing panel when the app has no window), opening in `directory`
+(`""` for the system's choice). The callback gets the chosen path, or `""`
+when the user cancels; it does not write the file, so write it there yourself,
+for example with `writeTextFile`.
+
 ```ts
 import { randomUUID, localTimeZone, readTextFile, writeTextFile,
   watchPath, stopWatchingPath, sharedContainerPath } from '@geastack/apple/Foundation'

@@ -6,6 +6,7 @@
 #include "host/worker.h"
 #include "ui/tree_events.h"
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 #import <GameController/GameController.h>
 #import <QuartzCore/CADisplayLink.h>
 
@@ -934,9 +935,21 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
      // A real key press through the window, as AppKit delivers one: it reaches
      // whichever view holds the keyboard, then the app's key listeners.
      NSString *characters = step[@"characters"] ?: @"";
+     // `modifiers` ("cmd", "shift", "alt", "ctrl", joined with "+") makes it a
+     // shortcut: posted to the app's event queue, so it takes the whole path a
+     // typed one does (event monitors, menu key equivalents, then the window).
+     NSEventModifierFlags flags=0;
+     for (NSString *name in [(NSString *)(step[@"modifiers"] ?: @"") componentsSeparatedByString:@"+"]) {
+      if ([name isEqual:@"cmd"]) flags|=NSEventModifierFlagCommand;
+      else if ([name isEqual:@"shift"]) flags|=NSEventModifierFlagShift;
+      else if ([name isEqual:@"alt"]) flags|=NSEventModifierFlagOption;
+      else if ([name isEqual:@"ctrl"]) flags|=NSEventModifierFlagControl;
+     }
+     NSInteger windowNumber=stepWindow ? stepWindow.windowNumber : (NSApp.keyWindow ? NSApp.keyWindow.windowNumber : 0);
      for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
-      NSEvent *native=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:stepWindow.windowNumber context:nil characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:keyCode.unsignedShortValue];
-      [stepWindow sendEvent:native];
+      NSEvent *native=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:windowNumber context:nil characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:keyCode.unsignedShortValue];
+      if (flags) [NSApp postEvent:native atStart:NO];
+      else [stepWindow sendEvent:native];
      }
     } else if ([step[@"kind"] isEqual:@"statusMenu"]) {
      // The menu bar icon's right-click menu, as clicked: shows it: logs its
@@ -953,6 +966,77 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
       if (index<0) replayFail([NSString stringWithFormat:@"Menu has no %@",choose]);
       [menu performActionForItemAtIndex:index];
      }
+    } else if ([step[@"kind"] isEqual:@"dumpLayout"]) {
+     // Logs the engine layout of every node whose class contains `match`.
+     NSString *match=step[@"match"] ?: @"";
+     NSMutableArray *nodes=[NSMutableArray array];
+     // Where each node's view actually is, in top-left window coordinates.
+     NSMutableDictionary<NSNumber *, NSValue *> *frames=[NSMutableDictionary dictionary];
+     NSView *top=stepWindow.contentView;
+     const CGFloat windowHeight=NSHeight(top.bounds);
+     NSMutableArray<NSView *> *walk=[NSMutableArray arrayWithObject:top];
+     while (walk.count) {
+      NSView *v=walk.lastObject; [walk removeLastObject];
+      if (NSNumber *n=objc_getAssociatedObject(v,"gea.node_id")) {
+       NSRect r=[v convertRect:v.bounds toView:top];
+       if (!top.isFlipped) r.origin.y=windowHeight-NSMaxY(r);
+       if (!frames[n]) frames[n]=[NSValue valueWithRect:r];
+      }
+      [walk addObjectsFromArray:v.subviews];
+     }
+     for (int i=0;i<tree.nodeCount();++i) {
+      NSString *name=@(tree.className(i).c_str());
+      if (match.length && [name rangeOfString:match].location==NSNotFound) continue;
+      const auto &n=tree.node(i);
+      NSMutableDictionary *entry=[@{@"id":@(i),@"class":name,@"parent":@(n.parent),@"x":@(n.layout.x),@"y":@(n.layout.y),@"w":@(n.layout.width),@"h":@(n.layout.height),@"sy":@(n.layout.scroll_y),@"sh":@(n.layout.scroll_content_height)} mutableCopy];
+      if (NSValue *f=frames[@(i)]) { const NSRect r=f.rectValue; entry[@"view"]=@[@(lround(r.origin.x)),@(lround(r.origin.y)),@(lround(r.size.width)),@(lround(r.size.height))]; }
+      // The ancestors, up to the root, with their layout and view frames.
+      NSMutableArray *chain=[NSMutableArray array];
+      for (int a=n.parent, left=tree.nodeCount(); a>=0 && a<tree.nodeCount() && left>0; a=tree.node(a).parent, --left) {
+       const auto &an=tree.node(a);
+       NSMutableArray *link=[@[@(a),@(tree.className(a).c_str()),@(an.layout.x),@(an.layout.y),@(an.layout.width),@(an.layout.height)] mutableCopy];
+       if (NSValue *f=frames[@(a)]) { const NSRect r=f.rectValue; [link addObject:@[@(lround(r.origin.x)),@(lround(r.origin.y))]]; }
+       [chain addObject:link];
+      }
+      entry[@"chain"]=chain;
+      [nodes addObject:entry];
+     }
+     // Views over a point (`atX`,`atY`), stale ones included.
+     NSMutableArray *at=[NSMutableArray array];
+     if (step[@"atX"]) {
+      const CGFloat ax=[step[@"atX"] doubleValue], ay=[step[@"atY"] doubleValue];
+      NSMutableArray<NSView *> *walk2=[NSMutableArray arrayWithObject:top];
+      while (walk2.count) {
+       NSView *v=walk2.lastObject; [walk2 removeLastObject];
+       NSRect r=[v convertRect:v.bounds toView:top];
+       if (!top.isFlipped) r.origin.y=windowHeight-NSMaxY(r);
+       if (v!=top && NSPointInRect(NSMakePoint(ax,ay),r) && !v.hidden) {
+        NSNumber *n=objc_getAssociatedObject(v,"gea.node_id");
+        const int id=n ? n.intValue : -1;
+        [at addObject:@{@"cls":NSStringFromClass(v.class),@"node":@(id),@"class":(id>=0&&id<tree.nodeCount()) ? @(tree.className(id).c_str()) : @"",@"frame":@[@(lround(r.origin.x)),@(lround(r.origin.y)),@(lround(r.size.width)),@(lround(r.size.height))],@"super":NSStringFromClass(v.superview.class) ?: @""}];
+       }
+       [walk2 addObjectsFromArray:v.subviews];
+      }
+     }
+     replayLog(@{@"dumpLayout":step[@"label"] ?: @"", @"nodes":nodes, @"at":at});
+    } else if ([step[@"kind"] isEqual:@"scrollBy"]) {
+     // Scrolls the scroll view under (x,y) by `dy` points (positive = down),
+     // as a finished scroll gesture leaves it: for checking layout and drawing
+     // at a scroll position, not the gesture itself.
+     const NSPoint inRoot=NSMakePoint([step[@"x"] doubleValue],stepRoot.bounds.size.height-[step[@"y"] doubleValue]);
+     const NSPoint inWindow=[stepRoot convertPoint:inRoot toView:nil];
+     NSView *content=stepWindow.contentView;
+     NSScrollView *sv=[content hitTest:[content.superview convertPoint:inWindow fromView:nil]].enclosingScrollView;
+     if (!sv) replayFail(@"scrollBy: no scroll view at that point");
+     NSClipView *clip=sv.contentView;
+     const CGFloat dy=[step[@"dy"] doubleValue];
+     const CGFloat room=MAX(0,NSHeight(sv.documentView.frame)-NSHeight(clip.bounds));
+     NSPoint origin=clip.bounds.origin;
+     // Gea's document views keep the top at y=0 (setScrollDocumentTopAligned).
+     origin.y=MIN(room,MAX(0,origin.y+dy));
+     [clip scrollToPoint:origin];
+     [sv reflectScrolledClipView:clip];
+     replayLog(@{@"scrollBy":step[@"label"] ?: @"", @"y":@(origin.y), @"room":@(room)});
     } else if ([step[@"kind"] isEqual:@"wheel"]) {
      // A trackpad/mouse-wheel scroll at (x,y): a real scroll-wheel NSEvent
      // through the same bridge the app-wide scroll monitor uses, then -- unless
@@ -989,13 +1073,16 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
      const NSPoint onScreen=[stepWindow convertPointToScreen:inWindow];
      const CGFloat primaryHeight=NSScreen.screens.firstObject.frame.size.height;
      CGEventSetLocation(cg,CGPointMake(onScreen.x,primaryHeight-onScreen.y));
+     // Addressed to the window, so AppKit routes it to the view under the
+     // point the way it routes a real trackpad scroll.
+     CGEventSetIntegerValueField(cg,kCGMouseEventWindowUnderMousePointer,stepWindow.windowNumber);
+     CGEventSetIntegerValueField(cg,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,stepWindow.windowNumber);
      NSEvent *native=[NSEvent eventWithCGEvent:cg];
      CFRelease(cg);
      const bool consumed=gea::macos::dispatchWheelEvent(native,stepWindow,inWindow);
-     if (!consumed) {
-      NSView *hit=[stepRoot hitTest:[stepRoot convertPoint:inRoot toView:stepRoot.superview]];
-      [hit scrollWheel:native];
-     }
+     NSView *content=stepWindow.contentView;
+     NSView *hit=[content hitTest:[content.superview convertPoint:inWindow fromView:nil]];
+     if (!consumed) [hit scrollWheel:native];
      replayLog(@{@"wheel":step[@"label"] ?: @"", @"consumed":@(consumed)});
     } else if (step[@"text"] && stepWindowNode >= 0) {
      // A `<window>`'s first text field takes the text, through its onInput.

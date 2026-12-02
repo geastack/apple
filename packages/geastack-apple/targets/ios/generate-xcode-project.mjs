@@ -221,6 +221,11 @@ const sources = [
     source(path.join(iosDir, 'main/ios_http.mm'), 'sourcecode.cpp.objcpp'),
     source(path.join(iosDir, 'main/ios_microphone.mm'), 'sourcecode.cpp.objcpp'),
     source(path.join(iosDir, 'main/ios_websocket.mm'), 'sourcecode.cpp.objcpp'),
+    // LocalNotifications: the UNUserNotificationCenter driver shared with macOS
+    // (tvOS has no notification title/body, so it keeps the unsupported driver).
+    ...(process.env.GEA_HOST_DIR
+      ? [source(path.join(process.env.GEA_HOST_DIR, 'host/local_notifications_apple.mm'), 'sourcecode.cpp.objcpp')]
+      : []),
   ] : []),
   source(path.join(iosDir, 'main/ios_camera.mm'), 'sourcecode.cpp.objcpp'),
   ...appNativeSources,

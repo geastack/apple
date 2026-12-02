@@ -156,6 +156,17 @@ void titleBarDoubleClick(NSWindow *window)
 		[window zoom:nil];
 }
 
+// A mouse-down this close to a resizable window's edge (inside or just outside
+// it) is AppKit's to resize the window with: a drag area under it, such as a
+// borderless window's own masthead along the top, must not take it.
+bool inResizeBand(NSWindow *window, NSPoint point)
+{
+	if (!(window.styleMask & NSWindowStyleMaskResizable) || (window.styleMask & NSWindowStyleMaskFullScreen)) return false;
+	constexpr CGFloat band = 5;
+	const NSSize size = window.frame.size;
+	return point.x < band || point.y < band || point.x > size.width - band || point.y > size.height - band;
+}
+
 uint64_t gLastLayoutSerial = 0;
 NSSize gLastMainSize = NSZeroSize;
 bool gLayoutForced = true;
@@ -185,7 +196,9 @@ bool gLayoutForced = true;
 - (void)sendEvent:(NSEvent *)event
 {
 	const int root = [GeaWindows nodeForWindow:self];
-	if (event.type == NSEventTypeLeftMouseDown && root >= 0) {
+	if (event.type == NSEventTypeLeftMouseDown && root >= 0 && inResizeBand(self, event.locationInWindow)) {
+		self.geaPendingAction = -1;
+	} else if (event.type == NSEventTypeLeftMouseDown && root >= 0) {
 		self.geaPendingAction = -1;
 		const int node = gea::macos::nodeAtWindowPoint(self, event.locationInWindow, nullptr, nullptr);
 		if (node >= 0) {
@@ -415,9 +428,23 @@ static NSMutableArray<GeaWindowHost *> *gHosts = nil;
 - (void)windowDidResize:(NSNotification *)notification
 {
 	(void)notification;
-	// The display link covers a live drag; this lands the final size at once.
-	// Deferred, since a resize can come from inside a frame (the window's own
-	// creation, a scripted resize).
+	// During a live drag the content is laid out and synced right here, before
+	// AppKit draws this step: left to the next display-link frame, AppKit would
+	// first draw the new size with the old frames (anchored bottom-left, as the
+	// content view is unflipped) and the whole layout would jump on every step.
+	// A live resize runs in AppKit's own tracking loop, never inside a frame.
+	static bool syncing = false;
+	if (self.window.inLiveResize && !syncing) {
+		id delegate = NSApp.delegate;
+		if ([delegate respondsToSelector:@selector(tick)]) {
+			syncing = true;
+			[delegate performSelector:@selector(tick)];
+			syncing = false;
+			return;
+		}
+	}
+	// Otherwise this lands the final size at once, deferred, since a resize can
+	// come from inside a frame (the window's own creation, a scripted resize).
 	static bool scheduled = false;
 	if (scheduled) return;
 	scheduled = true;

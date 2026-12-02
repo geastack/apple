@@ -9,18 +9,76 @@
 // The app's Info.plist must carry NSMicrophoneUsageDescription (macos.json
 // `infoPlist`): asking without it makes macOS terminate the process, so the
 // backend logs and captures nothing instead.
+//
+// Device choice: `navigator.mediaDevices.enumerateDevices()` lists CoreAudio's
+// input devices (deviceId = the device's persistent UID), and
+// `getUserMedia({ audio: { deviceId } })` points the engine's input unit at
+// that device. An unknown or unplugged id falls back to the system default.
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudio/CoreAudio.h>
 #include <cstdio>
 #include <mutex>
 #include <unordered_set>
+#include <vector>
 #include "audio.h"
 #include "host/media.h"
 
 __asm__(".linker_option \"-framework\", \"AVFoundation\"");
+__asm__(".linker_option \"-framework\", \"CoreAudio\"");
+__asm__(".linker_option \"-framework\", \"AudioToolbox\"");
 
 namespace gea::host::media {
 namespace {
+std::string stringProperty(AudioObjectID object, AudioObjectPropertySelector selector) {
+  AudioObjectPropertyAddress address{selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  CFStringRef value = nullptr;
+  UInt32 size = sizeof(value);
+  if (AudioObjectGetPropertyData(object, &address, 0, nullptr, &size, &value) != noErr || !value) return {};
+  NSString *text = (__bridge_transfer NSString *)value;
+  return std::string(text.UTF8String ?: "");
+}
+
+bool hasInputStreams(AudioObjectID device) {
+  AudioObjectPropertyAddress address{kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput,
+                                     kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  return AudioObjectGetPropertyDataSize(device, &address, 0, nullptr, &size) == noErr && size > 0;
+}
+
+std::vector<AudioObjectID> allDevices() {
+  AudioObjectPropertyAddress address{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &size) != noErr) return {};
+  std::vector<AudioObjectID> devices(size / sizeof(AudioObjectID));
+  if (devices.empty()) return devices;
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, devices.data()) != noErr)
+    return {};
+  devices.resize(size / sizeof(AudioObjectID));
+  return devices;
+}
+
+AudioObjectID defaultInput() {
+  AudioObjectPropertyAddress address{kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+  AudioObjectID device = kAudioObjectUnknown;
+  UInt32 size = sizeof(device);
+  AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &device);
+  return device;
+}
+
+/** The input device whose UID is `uid`, or kAudioObjectUnknown. */
+AudioObjectID inputWithUid(const std::string &uid) {
+  if (uid.empty()) return kAudioObjectUnknown;
+  for (const auto device : allDevices()) {
+    if (hasInputStreams(device) && stringProperty(device, kAudioDevicePropertyDeviceUID) == uid) return device;
+  }
+  return kAudioObjectUnknown;
+}
+
 AVAudioEngine *capture;
+std::string captureDevice;
 std::unordered_set<NativeMediaTrackHandle> tracks;
 std::mutex tracksMutex;
 bool requestingPermission = false;
@@ -35,6 +93,7 @@ void stopCapture() {
   [capture.inputNode removeTapOnBus:0];
   [capture stop];
   capture = nil;
+  captureDevice.clear();
 }
 
 void startCapture() {
@@ -42,6 +101,16 @@ void startCapture() {
 
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode *input = engine.inputNode;
+  const std::string wanted = requested_input_device();
+  const AudioObjectID chosen = inputWithUid(wanted);
+  if (chosen != kAudioObjectUnknown) {
+    AudioDeviceID device = chosen;
+    const OSStatus status = AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice,
+                                                 kAudioUnitScope_Global, 0, &device, sizeof(device));
+    if (status != noErr) std::fprintf(stderr, "[gea macos] microphone: could not select %s (%d)\n", wanted.c_str(), (int)status);
+  } else if (!wanted.empty()) {
+    std::fprintf(stderr, "[gea macos] microphone: %s is not connected; using the system default\n", wanted.c_str());
+  }
   AVAudioFormat *source = [input outputFormatForBus:0];
   constexpr double sampleRate = gea::platform::audio::deviceSampleRate;
   AVAudioFormat *format = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
@@ -81,6 +150,7 @@ void startCapture() {
     return;
   }
   capture = engine;
+  captureDevice = wanted;
 }
 
 void requestCapture() {
@@ -121,6 +191,33 @@ void detach(NativeMediaTrackHandle track) {
   if (!hasTracks()) stopCapture();
 }
 }  // namespace
+
+std::vector<MediaDeviceInfo> platform_input_devices() {
+  std::vector<MediaDeviceInfo> out;
+  const AudioObjectID fallback = defaultInput();
+  for (const auto device : allDevices()) {
+    if (!hasInputStreams(device)) continue;
+    MediaDeviceInfo info{stringProperty(device, kAudioDevicePropertyDeviceUID), "audioinput",
+                         stringProperty(device, kAudioObjectPropertyName), ""};
+    if (info.deviceId.empty()) continue;
+    std::string model = stringProperty(device, kAudioDevicePropertyModelUID);
+    info.groupId = model.empty() ? info.deviceId : model;
+    // The system default first, so enumerate_devices can name the "default" row after it.
+    if (device == fallback) out.insert(out.begin(), std::move(info));
+    else out.push_back(std::move(info));
+  }
+  return out;
+}
+
+void platform_input_device_changed() {
+  auto restart = ^{
+    if (!capture || captureDevice == requested_input_device()) return;
+    stopCapture();
+    requestCapture();
+  };
+  if (NSThread.isMainThread) restart();
+  else dispatch_async(dispatch_get_main_queue(), restart);
+}
 
 void platform_attach_track(NativeMediaTrackHandle track) {
   if (NSThread.isMainThread) attach(track);

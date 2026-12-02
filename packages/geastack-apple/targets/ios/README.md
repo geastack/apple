@@ -88,6 +88,16 @@ the generated `Info.plist`, as with `macos.json`. An app that uses
 }
 ```
 
+## Local notifications
+
+`LocalNotifications` from `@geastack/core` is backed on iOS (and macOS) by
+`@geastack/host`'s `host/local_notifications_apple.mm`, a
+UNUserNotificationCenter driver the generated project compiles from
+`GEA_HOST_DIR`. It needs no Info.plist key or entitlement: the app asks with
+`LocalNotifications.requestPermission()`, and banners also show while the app
+is in the foreground, so its own notifications reach Notification Center.
+tvOS keeps the unsupported driver.
+
 ## tvOS
 
 Apps that declare `gea.targets.tvos` can use the shared UIKit host on tvOS 17

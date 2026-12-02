@@ -156,6 +156,34 @@ if (source) { dispatch_source_cancel(source); gea::apple::objc::release(handle);
   }
 ]
 
+export const appKitServices: AppleFunctionDefinition[] = [
+  {
+    // The standard save sheet, over the key window (or as its own panel when the app has none). `completed` gets
+    // the chosen path, or "" when the user cancels. The file is not written: the caller writes it there.
+    name: 'showSavePanel',
+    returns: nothing,
+    parameters: [
+      { name: 'suggestedName', type: string },
+      { name: 'directory', type: string },
+      { name: 'completed', type: { kind: 'function', returns: nothing, parameters: [{ name: 'path', type: string }] } }
+    ],
+    bridgeBody: `// The block copies what it names; copy the callback so it outlives this call.
+auto callback = completed;
+::NSSavePanel *panel = [::NSSavePanel savePanel];
+panel.canCreateDirectories = YES;
+panel.nameFieldStringValue = gea::apple::Foundation::toNSString(suggestedName);
+if (!directory.empty()) panel.directoryURL = [::NSURL fileURLWithPath:gea::apple::Foundation::toNSString(directory) isDirectory:YES];
+void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
+  const std::string chosen = response == NSModalResponseOK && panel.URL ? gea::apple::Foundation::fromNSString(panel.URL.path) : std::string();
+  if (callback) callback(chosen);
+};
+[NSApp activateIgnoringOtherApps:YES];
+::NSWindow *window = [NSApp keyWindow] ?: [NSApp mainWindow];
+if (window) [panel beginSheetModalForWindow:window completionHandler:finish];
+else [panel beginWithCompletionHandler:finish];`
+  }
+]
+
 export const desktopFrameworks: AppleFrameworkDefinition[] = [
   {
     name: 'Security',

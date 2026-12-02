@@ -52,6 +52,10 @@ export const NSLayoutPriorityDefaultLow = 250
 export const NSBoxCustom = 4
 export const ObjCTargetAction = "invoke:"
 
+export function showSavePanel() {
+  return geaAppleAppKitNativeOnly("showSavePanel")
+}
+
 export function installRootView() {
   return geaAppleAppKitNativeOnly("installRootView")
 }
