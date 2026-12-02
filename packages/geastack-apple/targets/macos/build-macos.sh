@@ -1046,6 +1046,11 @@ MM_SOURCES=(
 if [[ "$GEAOS_BUILD" == "1" ]]; then
   MM_SOURCES+=("$ROOT_DIR/targets/macos/main/macos_app_platform.mm")
 fi
+# LocalNotifications: the UNUserNotificationCenter driver shared with iOS. An
+# older @geastack/host without it keeps the header's unsupported driver.
+if [[ -f "$GEA_HOST_DIR/host/local_notifications_apple.mm" ]]; then
+  MM_SOURCES+=("$GEA_HOST_DIR/host/local_notifications_apple.mm")
+fi
 # Fail rather than silently linking weak transport fallbacks from an older core.
 FRAMEWORK_OBJCXX_SOURCES="$(gea_fw_objcxx_sources)" || exit 1
 [[ -n "$FRAMEWORK_OBJCXX_SOURCES" ]] || { echo "Missing framework Apple transport sources" >&2; exit 1; }

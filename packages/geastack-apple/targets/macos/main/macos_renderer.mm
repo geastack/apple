@@ -883,6 +883,39 @@ static bool geaDispatchButtonKey(NSButton *button,NSEvent *native,bool up) {
 }
 @end
 
+// A plain box. CSS lets a child paint and take presses outside its parent
+// when the parent does not clip -- a dropdown menu hanging below a button row
+// -- but NSView's hitTest stops at its own frame, so a press on the part that
+// overflowed went to whatever lay under it. Unclipped, the children are asked
+// too, topmost first, as they are drawn. A box with `pointer-events: none` (a
+// decorative overlay laid over a panel) is never the target, nor is anything
+// inside it: the press goes to what lies beneath, as in the browser.
+@interface GeaBoxView : NSView
+@end
+
+@implementation GeaBoxView
+- (NSView *)hitTest:(NSPoint)point
+{
+	NSNumber *bound = objc_getAssociatedObject(self, "gea.node_id");
+	if (bound) {
+		gea::embedded::ui::Tree &tree = gea::embedded::ui::Tree::instance();
+		const int id = bound.intValue;
+		if (id >= 0 && id < tree.nodeCount() && tree.node(id).computedStyle().pointer_events == 1) return nil;
+	}
+	if (self.hidden || self.alphaValue <= 0) return nil;
+	const BOOL inside = NSPointInRect(point, self.frame);
+	if (!inside && self.layer.masksToBounds) return nil;
+	// Children topmost first (subviews are sorted in stacking order), each asked even where the point is outside
+	// this frame or theirs: a menu dropped out of a button must win over the waveform or panel drawn beneath it.
+	// AppKit's own hitTest asked the children only inside their parent's frame, so that press went underneath.
+	const NSPoint local = [self convertPoint:point fromView:self.superview];
+	for (NSView *child in self.subviews.reverseObjectEnumerator) {
+		if (NSView *hit = [child hitTest:local]) return hit;
+	}
+	return inside ? self : nil;
+}
+@end
+
 namespace gea::macos {
 
 namespace {
@@ -1192,7 +1225,7 @@ NSView *makeViewForType(gea::embedded::ui::NodeType type, const char *tagName,
 		// scrolling and clipping natively, matching what the framework's
 		// pixel-renderer would do on hardware.
 		if (style.overflow == 2) return makeScrollView();
-		NSView *view = [[NSView alloc] initWithFrame:NSZeroRect];
+		NSView *view = [[GeaBoxView alloc] initWithFrame:NSZeroRect];
 		[view setWantsLayer:YES];
 		return view;
 	}
@@ -2976,6 +3009,72 @@ NSTextField *renderInlineComposition(int nodeId, NSView *parentNSView,
 	return field;
 }
 
+// Where a child paints among its siblings, as CSS stacks them: negative
+// z-index, then the flow, then positioned boxes (and flex/grid items with a
+// z-index of 0), then positive z-index, each layer in document order -- the
+// engine's own ChildZSorter key (render.cpp).
+long long childStackRank(const gea::embedded::ui::Node &parent, const gea::embedded::ui::Node &child, int order)
+{
+	using namespace gea::embedded::ui;
+	const auto &s = child.computedStyle();
+	const bool positioned = s.position != 0;
+	const auto &ps = parent.computedStyle();
+	const bool item = !isOutOfFlowPosition(s.position) && (ps.display == kDisplayFlex || isDisplayGrid(ps));
+	const int level = !s.z_index_auto && (positioned || item) ? s.z_index : 0;
+	const int phase = level < 0 ? 0 : level > 0 ? 3 : (positioned || (item && !s.z_index_auto)) ? 2 : 1;
+	return ((long long)phase << 48) + ((long long)(level + 32768) << 24) + order;
+}
+
+NSComparisonResult compareStackRank(NSView *a, NSView *b, void *context)
+{
+	const auto &ranks = *static_cast<const std::vector<std::pair<NSView *, long long>> *>(context);
+	long long ra = 0, rb = 0;
+	for (const auto &entry : ranks) {
+		if (entry.first == a) ra = entry.second;
+		if (entry.first == b) rb = entry.second;
+	}
+	return ra < rb ? NSOrderedAscending : ra > rb ? NSOrderedDescending : NSOrderedSame;
+}
+
+// AppKit draws sibling views in subview order, and a view is appended on top
+// when it is created, wherever its node sits. Without this a later sibling
+// covered a raised one (a dropdown menu opened under a button sank beneath
+// the content after the button), and a node inserted before a sibling drew
+// over it. Views that are not a child node's (an inline text field, a scroll
+// view's own parts) stay below them, in the order they had.
+void stackChildViews(NSView *container, int nodeId)
+{
+	using namespace gea::embedded::ui;
+	NSArray<NSView *> *subviews = container.subviews;
+	if (subviews.count < 2) return;
+	Tree &tree = Tree::instance();
+	const Node &node = tree.node(nodeId);
+	std::vector<std::pair<int, int>> orders;  // child node, document order
+	int order = 0;
+	for (int child = node.first_child; child >= 0; child = tree.node(child).next_sibling) orders.push_back({child, order++});
+	std::vector<std::pair<NSView *, long long>> ranks;
+	ranks.reserve(subviews.count);
+	bool sorted = true;
+	long long previous = std::numeric_limits<long long>::min();
+	for (NSUInteger i = 0; i < subviews.count; ++i) {
+		NSView *view = subviews[i];
+		NSNumber *bound = objc_getAssociatedObject(view, "gea.node_id");
+		long long rank = (long long)i - (long long)subviews.count;  // below every child, in place
+		if (bound) {
+			for (const auto &entry : orders) {
+				if (entry.first != bound.intValue) continue;
+				rank = childStackRank(node, tree.node(entry.first), entry.second);
+				break;
+			}
+		}
+		if (rank < previous) sorted = false;
+		previous = rank;
+		ranks.push_back({view, rank});
+	}
+	if (sorted) return;
+	[container sortSubviewsUsingFunction:compareStackRank context:&ranks];
+}
+
 void syncRecursive(int nodeId, NSView *parent, int parentAbsX, int parentAbsY, int parentHeight,
                    NSMutableSet<NSNumber *> *unseen)
 {
@@ -3045,6 +3144,7 @@ void syncRecursive(int nodeId, NSView *parent, int parentAbsX, int parentAbsY, i
 		syncRecursive(child, parentForChildren, parentAbsXForChildren, parentAbsYForChildren,
 		              parentHeightForChildren, unseen);
 	}
+	stackChildViews(parentForChildren, nodeId);
 }
 
 }  // namespace

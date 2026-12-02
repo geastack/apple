@@ -1,4 +1,4 @@
-import { foundationServices, desktopFrameworks } from './desktop-api.js'
+import { appKitServices, foundationServices, desktopFrameworks } from './desktop-api.js'
 
 export type ApplePrimitiveType = 'boolean' | 'number' | 'string' | 'void' | 'selector'
 
@@ -2191,6 +2191,7 @@ export const appleSdkFixture: AppleSdkDefinition = {
         },
       ],
       functions: [
+        ...appKitServices,
         {
           name: 'installRootView',
           returns: voidType,

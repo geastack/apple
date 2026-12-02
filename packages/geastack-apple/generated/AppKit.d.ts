@@ -55,6 +55,8 @@ export declare const NSBoxCustom: number
 export declare const ObjCTargetAction: Selector
 
 /** @gea-host-no-property-writes */
+export declare function showSavePanel(suggestedName: string, directory: string, completed: (path: string) => void): void
+/** @gea-host-no-property-writes */
 export declare function installRootView(view: NSView): void
 /** @gea-host-no-property-writes */
 export declare function installRootViewController(viewController: NSViewController): void
