@@ -41,6 +41,11 @@ void gea_watchos_crown(double deltaPoints);
 // Returns 0 when nothing scrolls vertically.
 int gea_watchos_scroll_metrics(double *_Nonnull topPoints, double *_Nonnull maxPoints);
 
+// The system double-tap gesture (watchOS 11, Series 9 / Ultra 2 and later).
+// Queues a press and release of the 'DoubleTap' button, dispatched as
+// keydown/keyup on the next frame.
+void gea_watchos_double_tap(void);
+
 // 1 while a BackgroundSession (WKExtendedRuntimeSession) keeps the app running;
 // the frame loop keeps ticking then, even with the app off screen.
 int gea_watchos_background_active(void);
