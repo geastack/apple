@@ -156,6 +156,37 @@ if (source) { dispatch_source_cancel(source); gea::apple::objc::release(handle);
   }
 ]
 
+export const appKitServices: AppleFunctionDefinition[] = [
+  {
+    // The standard save sheet, over the key window (or as its own panel when the app has none). `completed` gets
+    // the chosen path, or "" when the user cancels. The file is not written: the caller writes it there.
+    name: 'showSavePanel',
+    returns: nothing,
+    parameters: [
+      { name: 'suggestedName', type: string },
+      { name: 'directory', type: string },
+      { name: 'completed', type: { kind: 'function', returns: nothing, parameters: [{ name: 'path', type: string }] } }
+    ],
+    bridgeBody: `// The block copies what it names; copy the callback so it outlives this call.
+auto callback = completed;
+::NSSavePanel *panel = [::NSSavePanel savePanel];
+panel.canCreateDirectories = YES;
+panel.nameFieldStringValue = gea::apple::Foundation::toNSString(suggestedName);
+if (!directory.empty()) panel.directoryURL = [::NSURL fileURLWithPath:gea::apple::Foundation::toNSString(directory) isDirectory:YES];
+void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
+  const std::string chosen = response == NSModalResponseOK && panel.URL ? gea::apple::Foundation::fromNSString(panel.URL.path) : std::string();
+  if (callback) callback(chosen);
+};
+// An app-modal panel, run once the click that asked for it has finished: a sheet needs a key window the user
+// can see, and a menu bar app's windows (the hidden status panel, a dashboard that is not key) left it attached
+// nowhere visible. runModal always shows the panel centred and in front.
+dispatch_async(dispatch_get_main_queue(), ^{
+  [NSApp activateIgnoringOtherApps:YES];
+  finish([panel runModal]);
+});`
+  }
+]
+
 export const desktopFrameworks: AppleFrameworkDefinition[] = [
   {
     name: 'Security',
