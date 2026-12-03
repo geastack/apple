@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #import <AVFoundation/AVFoundation.h>
+#include <TargetConditionals.h>
+#if !TARGET_OS_WATCH
 #import <UIKit/UIKit.h>
+#endif
 #include <mutex>
 #include <unordered_set>
 #include "audio.h"
@@ -86,6 +89,7 @@ void attach(NativeMediaTrackHandle track) {
     std::lock_guard lock(tracksMutex);
     tracks.insert(track);
   }
+#if !TARGET_OS_WATCH
   static dispatch_once_t observers;
   dispatch_once(&observers, ^{
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -93,6 +97,7 @@ void attach(NativeMediaTrackHandle track) {
       stopCapture();
     }];
   });
+#endif
   requestCapture();
 }
 
@@ -115,3 +120,10 @@ void platform_detach_track(NativeMediaTrackHandle track) {
   else dispatch_async(dispatch_get_main_queue(), ^{ detach(track); });
 }
 } // namespace gea::host::media
+
+// Whether the microphone is capturing. The watch keeps its frame loop (and so
+// the app's code) running off screen while it is, as an app recording with the
+// "audio" background mode keeps capturing there.
+extern "C" int gea_microphone_capturing(void) {
+  return gea::host::media::capture != nil;
+}
