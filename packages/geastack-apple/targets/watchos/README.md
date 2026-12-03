@@ -36,11 +36,13 @@ first vertical scroll container, as the Up/Down buttons do on touchless boards;
 `GeaWatchHost.crownPointsPerUnit` sets how far it moves. The Crown's range is
 that container's scroll range, so the system Crown indicator shows the scroll
 position, however the list was scrolled. The frame loop runs at 60 Hz while the app
-is active and stops when the watch dims or the app goes to the background.
+is active and stops when the watch dims or the app goes to the background, unless
+the app is recording or runs a `BackgroundSession` (see [Running off
+screen](#running-off-screen)).
 
 The C++ side (`main/watchos_host.mm`) reuses the iOS host backends for the
-framebuffer, frame clock, allocator, touch state, CoreMotion and AVAudioEngine
-audio, and drives CSS and `data-anim` animations each frame as the embedded
+framebuffer, frame clock, allocator, touch state, CoreMotion, and AVAudioEngine
+audio playback and microphone capture, and drives CSS and `data-anim` animations each frame as the embedded
 runtime loop does. `main/watchos_platform.mm` adds what is different on a
 watch: battery level, charging state and haptics come from WatchKit, and the
 camera reports itself unavailable, so camera apps build and a `<camera>`
@@ -77,24 +79,39 @@ device type's `framebufferMask`, the clock measured from a blank app. A watch
 with a new panel size gets the nearest row, scaled by height, until it has its
 own.
 
-## Bluetooth and Info.plist keys
+## Bluetooth, network, files and Info.plist keys
 
 The host's Objective-C++ backends are compiled in, as on macOS: the
-CoreBluetooth central (`bluetooth.central`), URLSession WebSockets, P-256 key
-agreement and the Opus decoder. watchOS is central-only, so an app connects to
-peripherals; it cannot advertise.
+CoreBluetooth central (`bluetooth.central`), `fetch()` and WebSockets over
+URLSession, P-256 key agreement and the Opus decoder. watchOS is central-only,
+so an app connects to peripherals; it cannot advertise.
 
-watchOS ends an app that touches Bluetooth without a usage description. Add the
-keys an app needs to `watchos.json` next to its `package.json`. Its `infoPlist`
-object is merged over the generated `Info.plist`, as with `macos.json`:
+`fetch()` works for every app, on screen and off. WebSockets are low-level
+networking, which watchOS grants only to audio streaming (playback) apps and
+CallKit calls (Apple's TN3135); anywhere else the connection fails, though it
+works in the Simulator. An app that must stream from a watch sends its data as
+`fetch()` requests.
+
+A watch has no card: `/sdcard/...` paths are the app's data directory
+(`Files.dataDirectory()`), as on macOS, and files the app ships stay readable
+from the bundle.
+
+watchOS ends an app that touches Bluetooth or the microphone without a usage
+description. Add the keys an app needs to `watchos.json` next to its
+`package.json`. Its `infoPlist` object is merged over the generated
+`Info.plist`, as with `macos.json`:
 
 ```json
 {
   "infoPlist": {
-    "NSBluetoothAlwaysUsageDescription": "Connects to the bridge on your Mac."
+    "NSBluetoothAlwaysUsageDescription": "Connects to the bridge on your Mac.",
+    "NSMicrophoneUsageDescription": "Records your meetings."
   }
 }
 ```
+
+Plain `http://` requests also need `NSAppTransportSecurity` exceptions, as on
+iOS.
 
 ## Running off screen
 
@@ -118,6 +135,15 @@ While a session is active the frame loop keeps ticking off screen. A
 physical-therapy session lasts up to an hour; `state()` reports `expiring` near
 the end and `ended` after, and a new one can start once the app is on screen
 again.
+
+A recording app needs no session. With the `audio` background mode, the
+microphone keeps capturing with the wrist down, and the frame loop keeps
+ticking for as long as it does, so the app can keep writing and sending what it
+records:
+
+```json
+{ "infoPlist": { "UIBackgroundModes": ["audio"] } }
+```
 
 `Accelerometer.attitudeX/Y/Z/W` is Core Motion's attitude in the
 magnetometer-corrected frame (Z up, heading fixed but arbitrary), so it does not

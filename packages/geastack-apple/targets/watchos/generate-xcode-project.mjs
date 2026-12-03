@@ -159,6 +159,10 @@ const sources = [
   source(path.join(iosMainDir, 'ios_memory.cpp')),
   source(path.join(iosMainDir, 'ios_sensors.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(watchDir, '../shared/apple_audio.mm'), 'sourcecode.cpp.objcpp'),
+  // Microphone capture (getUserMedia) through AVAudioEngine, shared with iOS.
+  source(path.join(iosMainDir, 'ios_microphone.mm'), 'sourcecode.cpp.objcpp'),
+  // fetch() through URLSession.
+  source(path.join(watchDir, 'main/watchos_network.mm'), 'sourcecode.cpp.objcpp'),
   ...findAppNativeSources(),
   // Framework sources from @geastack/core/gea_sources.sh, curated by
   // build-watchos.sh (no services or single-app runtime shell).
