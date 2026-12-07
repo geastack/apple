@@ -8,8 +8,10 @@
 #include "display.h"
 #include "event.h"
 #include "events.h"
+#include "host/files.h"
 #include "input.h"
 #include "pixel.h"
+#include "platform/file_cache.h"
 #include "ui/style.h"
 #include "ui/tree_internal.h"
 
@@ -133,6 +135,30 @@ void dispatchQueuedKeys()
 
 }  // namespace
 
+// A watch has no card: "/sdcard" is the app's own data directory, the folder
+// `Files.dataDirectory()` names, as on macOS. Without this, recordings, caches
+// and app files written to "/sdcard/..." open the literal path and fail.
+// Files the app ships stay readable from the bundle.
+static void installStorageProviders()
+{
+	gea::platform::storage::setMountProvider(+[]() { return true; });
+	gea::platform::storage::setPathProvider(+[](const std::string &path) -> std::string {
+		if (path != "/sdcard" && !path.starts_with("/sdcard/")) return path;
+		const std::string root = gea::host::Files.dataDirectory();
+		if (root.empty()) return path;
+		return root + path.substr(7);
+	});
+	gea::platform::storage::setReadPathProvider(+[](const std::string &path) -> std::string {
+		if (!path.starts_with("/sdcard/")) return path;
+		NSString *relative = [NSString stringWithUTF8String:path.c_str() + 1];
+		if (relative == nil || [relative.pathComponents containsObject:@".."]) return path;
+		NSString *resource = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:relative];
+		if (resource != nil && [NSFileManager.defaultManager isReadableFileAtPath:resource])
+			return resource.fileSystemRepresentation;
+		return path;
+	});
+}
+
 extern "C" void gea_watchos_start(int widthPx, int heightPx, double scale)
 {
 	// Application::init runs the app's top level, so it happens once; a watch
@@ -142,6 +168,7 @@ extern "C" void gea_watchos_start(int widthPx, int heightPx, double scale)
 	g_height_px = heightPx;
 	g_scale = scale > 0 ? scale : 1.0;
 	gea_ios_display_set_viewport_size(widthPx, heightPx);
+	installStorageProviders();
 	g_double_tap_button = gea::framework::input::registerButton("DoubleTap", "Enter", 13);
 	gea::platform::display::Display::init();
 	registerScreenInsetProperties(widthPx, heightPx);

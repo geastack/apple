@@ -187,8 +187,14 @@ const char *state()
 
 }  // namespace gea::platform::background
 
+extern "C" int gea_microphone_capturing(void);
+
+// The frame loop keeps running off screen during a BackgroundSession, and while
+// the microphone captures: an app with the "audio" background mode records on
+// with the wrist down, and its code must keep reading and sending what it hears.
 extern "C" int gea_watchos_background_active(void)
 {
+	if (gea_microphone_capturing()) return 1;
 	const std::string value = gea::platform::background::state();
 	return value == "starting" || value == "running" || value == "expiring";
 }
