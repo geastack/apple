@@ -46,7 +46,12 @@
 
 	UIColor *color = self.geaBitmapColor ?: UIColor.whiteColor;
 	[color setFill];
-	const auto &font = gea::framework::graphics::BitmapFont8x16::instance();
+	// Each glyph's cell, in device pixels, drawn by the default font.
+	const CGFloat deviceScale = std::max<CGFloat>(1.0, self.contentScaleFactor);
+	const int cellW = std::max(1, static_cast<int>(std::lround(glyphW * deviceScale)));
+	const int cellH = std::max(1, static_cast<int>(std::lround(glyphH * deviceScale)));
+	const CGFloat dotW = glyphW / static_cast<CGFloat>(cellW);
+	const CGFloat dotH = glyphH / static_cast<CGFloat>(cellH);
 	for (std::size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
 		const std::string &textLine = lines[lineIndex];
 		const CGFloat lineWidth = static_cast<CGFloat>(textLine.size()) * glyphW;
@@ -60,15 +65,29 @@
 		const CGFloat penY = static_cast<CGFloat>(lineIndex) * glyphH;
 		if (penY >= self.bounds.size.height) break;
 		for (unsigned char c : textLine) {
-			const std::uint8_t *rows = font.glyphRows(static_cast<char>(c));
-			for (int row = 0; row < gea::framework::graphics::BitmapFont8x16::kHeight; row++) {
-				for (int col = 0; col < gea::framework::graphics::BitmapFont8x16::kWidth; col++) {
-					if ((rows[row] & (0x80 >> col)) == 0) continue;
-					CGContextFillRect(ctx, CGRectMake(penX + static_cast<CGFloat>(col) * pixel,
-					                                  penY + static_cast<CGFloat>(row) * pixel,
-					                                  pixel,
-					                                  pixel));
+			const gea::framework::graphics::DefaultFont::Cell cell(c, cellW, cellH);
+			if (const std::uint8_t *coverage = cell.rows()) {
+				// One rect per run of equal coverage, its alpha quantized to 16
+				// levels, so a glyph costs a few fills per row.
+				CGContextSaveGState(ctx);
+				for (int row = 0; row < cellH; row++) {
+					const std::uint8_t *line = coverage + row * cellW;
+					int col = 0;
+					while (col < cellW) {
+						const int level = line[col] >> 4;
+						int end = col + 1;
+						while (end < cellW && (line[end] >> 4) == level) end++;
+						if (level > 0) {
+							CGContextSetAlpha(ctx, static_cast<CGFloat>(level) / 15.0);
+							CGContextFillRect(ctx, CGRectMake(penX + static_cast<CGFloat>(col) * dotW,
+							                                  penY + static_cast<CGFloat>(row) * dotH,
+							                                  static_cast<CGFloat>(end - col) * dotW,
+							                                  dotH));
+						}
+						col = end;
+					}
 				}
+				CGContextRestoreGState(ctx);
 			}
 			penX += glyphW;
 		}
