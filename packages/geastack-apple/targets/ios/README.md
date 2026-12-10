@@ -118,7 +118,16 @@ GEA_IOS_DEVELOPMENT_TEAM=ABCDE12345 npx gea run --target tvos --mode device
 ```
 
 Use `gea build` with the same options to generate the Xcode project and build
-without launching. Outputs are under the app's `dist/tvos`. The UIKit build
+without launching. Outputs are under the app's `dist/tvos`.
+
+The tvOS icon is a layered picture, not the iOS icon set. The build makes it
+from the app's icon (`icons/icon-source.png`): flat, the icon centred on the
+colour near its corner, with the top shelf pictures drawn the same way. For the
+Home screen's parallax, draw the layers in `icons/tvos/`: `front.png`, an
+optional `middle.png` and `back.png`, each 1280x768 (or the same 5:3 shape),
+and optionally `top-shelf.png` (1920x720) and `top-shelf-wide.png` (2320x720).
+This needs `@geastack/cli` 0.1.144 or later; an older one builds the app
+without an icon. The UIKit build
 script shares its signing, device selection, and simulator overrides with iOS.
 
 An app can pin the resolution it renders at, for example 4K on Apple TV, with
