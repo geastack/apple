@@ -61,26 +61,32 @@ std::uint8_t *ensureScratch(size_t bytes)
 	return YES;
 }
 
+// View point (bottom-up) → top-down surface coords, scaled to the canvas
+// pixel grid (drawRect stretches the canvas into the view bounds, so input
+// must apply the inverse of that stretch to stay aligned).
+- (BOOL)canvasPoint:(NSEvent *)event x:(int *)outX y:(int *)outY
+{
+	if (self.nodeId < 0) return NO;
+	auto &tree = gea::embedded::ui::Tree::instance();
+	if (self.nodeId >= tree.nodeCount()) return NO;
+	const auto *canvas = tree.canvas(self.nodeId);
+	const NSRect bounds = self.bounds;
+	if (!canvas || bounds.size.width <= 0 || bounds.size.height <= 0) return NO;
+	const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+	const double scaleX = canvas->width() / bounds.size.width;
+	const double scaleY = canvas->height() / bounds.size.height;
+	*outX = std::clamp((int)std::lround(p.x * scaleX), 0, canvas->width() - 1);
+	*outY = std::clamp((int)std::lround((bounds.size.height - 1 - p.y) * scaleY), 0, canvas->height() - 1);
+	return YES;
+}
+
 - (void)dispatchMousePhase:(gea::framework::events::TouchPhase)phase
                   touching:(bool)touching
                      event:(NSEvent *)event
 {
-	if (self.nodeId < 0) return;
-	auto &tree = gea::embedded::ui::Tree::instance();
-	if (self.nodeId >= tree.nodeCount()) return;
-	const auto *canvas = tree.canvas(self.nodeId);
-	const NSRect bounds = self.bounds;
-	if (!canvas || bounds.size.width <= 0 || bounds.size.height <= 0) return;
-
-	// View point (bottom-up) → top-down surface coords, scaled to the canvas
-	// pixel grid (drawRect stretches the canvas into the view bounds, so input
-	// must apply the inverse of that stretch to stay aligned).
-	const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-	const double scaleX = canvas->width() / bounds.size.width;
-	const double scaleY = canvas->height() / bounds.size.height;
-	const int lx = std::clamp((int)std::lround(p.x * scaleX), 0, canvas->width() - 1);
-	const int ly = std::clamp((int)std::lround((bounds.size.height - 1 - p.y) * scaleY), 0,
-	                          canvas->height() - 1);
+	int lx = 0;
+	int ly = 0;
+	if (![self canvasPoint:event x:&lx y:&ly]) return;
 
 	// The latest-move cache holds PANEL-NATIVE coordinates (the hardware touch
 	// controller contract): the dispatcher re-reads Move coords from it through
@@ -131,6 +137,39 @@ std::uint8_t *ensureScratch(size_t bytes)
 - (void)mouseUp:(NSEvent *)event
 {
 	[self dispatchMousePhase:gea::framework::events::TouchPhase::Up touching:false event:event];
+}
+
+// A mouse has a position without a press, which a touch screen does not: a
+// hover move goes straight to the canvas as a pointermove with no buttons
+// (the touch runtime would take any Move for a drag), so a game's cursor
+// follows the mouse.
+- (void)updateTrackingAreas
+{
+	[super updateTrackingAreas];
+	for (NSTrackingArea *area in self.trackingAreas)
+		if (area.owner == self) [self removeTrackingArea:area];
+	[self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+	                                                   options:(NSTrackingMouseMoved | NSTrackingActiveInKeyWindow |
+	                                                            NSTrackingInVisibleRect)
+	                                                     owner:self
+	                                                  userInfo:nil]];
+}
+
+- (void)mouseMoved:(NSEvent *)event
+{
+	int x = 0;
+	int y = 0;
+	if (![self canvasPoint:event x:&x y:&y]) return;
+	gea::framework::events::PointerEvent pe{};
+	pe.type = gea::framework::events::PointerEventType::TouchMove;
+	pe.button = -1;
+	pe.buttons = 0;
+	pe.targetId = self.nodeId;
+	pe.pointerId = 1;
+	pe.primary = true;
+	pe.x = pe.clientX = pe.pageX = pe.screenX = x;
+	pe.y = pe.clientY = pe.pageY = pe.screenY = y;
+	gea::embedded::ui::Tree::instance().dispatchEvent(pe);
 }
 
 - (void)drawRect:(NSRect)dirtyRect

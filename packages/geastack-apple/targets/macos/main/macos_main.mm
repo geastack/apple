@@ -160,7 +160,13 @@ static bool geaOwnsContourPress(int x, int y) {
   if (![config isKindOfClass:[NSDictionary class]]) return;
   NSDictionary *window = config[@"window"] ?: config;
   NSDictionary *spec = window[@"cursor"];
-  if (![spec isKindOfClass:[NSDictionary class]] || ![spec[@"style"] isEqual:@"angular"]) return;
+  if (![spec isKindOfClass:[NSDictionary class]]) return;
+  // "none": no system pointer over the content (an app that draws its own).
+  if ([spec[@"style"] isEqual:@"none"]) {
+   cursor = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(1, 1)] hotSpot:NSZeroPoint];
+   return;
+  }
+  if (![spec[@"style"] isEqual:@"angular"]) return;
   CGFloat size = [spec[@"size"] respondsToSelector:@selector(doubleValue)] ? [spec[@"size"] doubleValue] : 28;
   size = std::clamp((double)size, 20.0, 48.0);
   NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(size, size + 6)];
