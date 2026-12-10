@@ -1956,10 +1956,14 @@ if [[ "$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileS
 
 # These weak program hooks are emitted only for programs with cycle-collectable
 # values. ld64 requires named exceptions for unresolved executable symbols.
+# gea_program_memory_retiring is answered only by an installed-app loader
+# (the ESP32 geapp loader); a desktop executable never defines it, and every
+# unit that includes the runtime's retire path references it weakly.
 MACOS_LINK_FLAGS=(
   -Wl,-no_deduplicate
   -Wl,-U,_gea_cycle_collection_defer_begin
   -Wl,-U,_gea_cycle_collection_defer_end
+  -Wl,-U,_gea_program_memory_retiring
 )
 LINK_OUTPUT="$MACOS_DIR/$APP_EXEC"
 LINK_OUTPUT_TMP="$LINK_OUTPUT.tmp.$$"
