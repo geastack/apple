@@ -17,6 +17,7 @@
 #include "event.h"
 #include "events.h"
 #include "font_registry.h"
+#include "gea_tv_remote.h"
 #include "gea_uikit_host.h"
 #include "image.h"
 #include "ios_renderer.h"
@@ -226,6 +227,69 @@ static void dispatchRemoteKey(int keyCode)
 		NSLog(@"[Gea TV] key=%d root=%d target=%d delivered=%d", keyCode, root, event.targetId, delivered);
 }
 
+namespace {
+
+// What gea_tv_remote.h reports. Written from GameController's handlers and
+// UIKit presses, both on the main queue, and read by the app's frame there.
+struct TvRemoteState {
+	bool held[GEA_TV_REMOTE_BUTTON_COUNT] = {};
+	int presses[GEA_TV_REMOTE_BUTTON_COUNT] = {};
+	double axisX = 0;
+	double axisY = 0;
+	// A UIKit press arrived while no remote was a GCController (the simulator).
+	bool pressSeen = false;
+	bool takeBack = true;
+};
+TvRemoteState gTvRemote;
+
+// The web keyCode a mounted root receives on each button's press. Play/Pause
+// has always arrived as ArrowDown.
+constexpr int kTvRemoteKeyCodes[GEA_TV_REMOTE_BUTTON_COUNT] = {37, 39, 38, 40, 13, 40, 27};
+
+void tvRemoteButtonChanged(int button, bool pressed)
+{
+	if (button < 0 || button >= GEA_TV_REMOTE_BUTTON_COUNT) return;
+	if (button == GEA_TV_REMOTE_BACK && !gTvRemote.takeBack) return;
+	if (pressed && !gTvRemote.held[button]) gTvRemote.presses[button]++;
+	gTvRemote.held[button] = pressed;
+	if (pressed) dispatchRemoteKey(kTvRemoteKeyCodes[button]);
+}
+
+// Nothing stays held across a trip to the background: the releases went elsewhere.
+void tvRemoteReleaseAll()
+{
+	for (bool &held : gTvRemote.held) held = false;
+	gTvRemote.axisX = 0;
+	gTvRemote.axisY = 0;
+}
+
+// Whether the Siri Remote itself is a GCController (on a device). The remote
+// has only the micro profile; a full gamepad answers microGamepad as well, so
+// that alone does not tell them apart (the simulator offers such a pad).
+bool remoteIsController()
+{
+	for (GCController *controller in GCController.controllers) {
+		if (controller.microGamepad && !controller.extendedGamepad) return true;
+	}
+	return false;
+}
+
+int tvRemoteButtonForPress(UIPressType type)
+{
+	switch (type) {
+	case UIPressTypeLeftArrow: return GEA_TV_REMOTE_LEFT;
+	case UIPressTypeRightArrow: return GEA_TV_REMOTE_RIGHT;
+	case UIPressTypeUpArrow: return GEA_TV_REMOTE_UP;
+	case UIPressTypeDownArrow: return GEA_TV_REMOTE_DOWN;
+	case UIPressTypeSelect: return GEA_TV_REMOTE_SELECT;
+	case UIPressTypePlayPause: return GEA_TV_REMOTE_PLAY_PAUSE;
+	case UIPressTypeMenu: return GEA_TV_REMOTE_BACK;
+	default: return -1;
+	}
+}
+
+}  // namespace
+
 @interface GeaTVController : GCEventViewController
 @property(nonatomic, weak) GCMotion *remoteMotion;
 @property(nonatomic, assign) BOOL tiltReady;
@@ -260,34 +324,47 @@ static void dispatchRemoteKey(int keyCode)
 		    ? remote.dpads[GCInputDirectionalCardinalDpad]
 		    : (remote ? remote.dpad : pad.dpad);
 		directions.left.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(37);
+			tvRemoteButtonChanged(GEA_TV_REMOTE_LEFT, pressed);
 		};
 		directions.right.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(39);
+			tvRemoteButtonChanged(GEA_TV_REMOTE_RIGHT, pressed);
 		};
 		directions.up.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(38);
+			tvRemoteButtonChanged(GEA_TV_REMOTE_UP, pressed);
 		};
 		directions.down.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(40);
+			tvRemoteButtonChanged(GEA_TV_REMOTE_DOWN, pressed);
 		};
 		GCControllerButtonInput *select = directionalRemote
 		    ? remote.buttons[GCInputDirectionalCenterButton]
 		    : (remote ? remote.buttonA : pad.buttonA);
 		select.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(13);
+			tvRemoteButtonChanged(GEA_TV_REMOTE_SELECT, pressed);
 		};
+		// Back and Play/Pause report press and release in the same instant;
+		// the handler sees both, where polling `pressed` would see neither.
 		GCControllerButtonInput *back = remote ? remote.buttonMenu : pad.buttonMenu;
 		back.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(27);
+			tvRemoteButtonChanged(GEA_TV_REMOTE_BACK, pressed);
 		};
-		GCControllerButtonInput *dive = remote ? remote.buttonX : pad.buttonX;
-		dive.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
-			if (pressed) dispatchRemoteKey(40);
+		GCControllerButtonInput *playPause = remote ? remote.buttonX : pad.buttonX;
+		playPause.pressedChangedHandler = ^(GCControllerButtonInput *, float, BOOL pressed) {
+			tvRemoteButtonChanged(GEA_TV_REMOTE_PLAY_PAUSE, pressed);
 		};
 		if (std::getenv("GEA_TV_INPUT_DIAGNOSTICS"))
 			NSLog(@"[Gea TV] controller=%@ profile=%@ motion=%d", controller.vendorName,
 			      NSStringFromClass(remote ? remote.class : pad.class), controller.motion != nil);
+	}
+	// A controller's left stick, or the remote's touch surface (absolute, set above).
+	gTvRemote.axisX = 0;
+	gTvRemote.axisY = 0;
+	for (GCController *controller in GCController.controllers) {
+		GCControllerDirectionPad *axes = controller.extendedGamepad ? controller.extendedGamepad.leftThumbstick
+		                                                            : controller.microGamepad.dpad;
+		if (!axes) continue;
+		gTvRemote.axisX = axes.xAxis.value;
+		gTvRemote.axisY = axes.yAxis.value;
+		break;
 	}
 	GCMotion *motion = nil;
 	for (GCController *controller in GCController.controllers) {
@@ -312,6 +389,46 @@ static void dispatchRemoteKey(int keyCode)
 	if (!self.tiltReady || std::abs(sideways) < 0.34) return;
 	self.tiltReady = NO;
 	dispatchRemoteKey(sideways < 0 ? 37 : 39);
+}
+
+// UIKit presses: the simulator's remote, which is no GCController, arrives
+// only this way. On a device the remote is a GCController, read above, and
+// its presses reach UIKit only while tvOS has Back (the app's
+// controllerUserInteractionEnabled), so they are ignored here. Back that the
+// app does not take, and presses that are no remote button, go on to UIKit.
+- (NSSet<UIPress *> *)takePresses:(NSSet<UIPress *> *)presses down:(BOOL)down
+{
+	const bool fromController = remoteIsController();
+	NSMutableSet<UIPress *> *unhandled = [NSMutableSet set];
+	for (UIPress *press in presses) {
+		const int button = tvRemoteButtonForPress(press.type);
+		if (button < 0 || (button == GEA_TV_REMOTE_BACK && !gTvRemote.takeBack)) {
+			[unhandled addObject:press];
+			continue;
+		}
+		if (fromController) continue;
+		gTvRemote.pressSeen = true;
+		tvRemoteButtonChanged(button, down);
+	}
+	return unhandled;
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+	NSSet<UIPress *> *rest = [self takePresses:presses down:YES];
+	if (rest.count) [super pressesBegan:rest withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+	NSSet<UIPress *> *rest = [self takePresses:presses down:NO];
+	if (rest.count) [super pressesEnded:rest withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+	NSSet<UIPress *> *rest = [self takePresses:presses down:NO];
+	if (rest.count) [super pressesCancelled:rest withEvent:event];
 }
 @end
 #endif
@@ -866,6 +983,7 @@ static void dispatchRemoteKey(int keyCode)
 	(void)application;
 	self.displayLink.paused = YES;
 #if TARGET_OS_TV
+	tvRemoteReleaseAll();
 	GCMotion *motion = ((GeaTVController *)self.window.rootViewController).remoteMotion;
 	if (motion.sensorsRequireManualActivation) motion.sensorsActive = NO;
 #endif
@@ -1021,4 +1139,71 @@ int main(int argc, char *argv[])
 	@autoreleasepool {
 		return UIApplicationMain(argc, argv, nil, NSStringFromClass([GeaAppDelegate class]));
 	}
+}
+
+// gea_tv_remote.h. Defined on iOS as well, where there is no remote, so that
+// an app's plugin links on both.
+extern "C" double gea_tv_remote_pressed(double button)
+{
+#if TARGET_OS_TV
+	const int index = static_cast<int>(button);
+	if (index < 0 || index >= GEA_TV_REMOTE_BUTTON_COUNT) return 0;
+	return gTvRemote.held[index] ? 1 : 0;
+#else
+	(void)button;
+	return 0;
+#endif
+}
+
+extern "C" double gea_tv_remote_presses(double button)
+{
+#if TARGET_OS_TV
+	const int index = static_cast<int>(button);
+	if (index < 0 || index >= GEA_TV_REMOTE_BUTTON_COUNT) return 0;
+	const int presses = gTvRemote.presses[index];
+	gTvRemote.presses[index] = 0;
+	return presses;
+#else
+	(void)button;
+	return 0;
+#endif
+}
+
+extern "C" double gea_tv_remote_axis(double axis)
+{
+#if TARGET_OS_TV
+	if (static_cast<int>(axis) == GEA_TV_REMOTE_AXIS_X) return gTvRemote.axisX;
+	if (static_cast<int>(axis) == GEA_TV_REMOTE_AXIS_Y) return gTvRemote.axisY;
+#else
+	(void)axis;
+#endif
+	return 0;
+}
+
+extern "C" double gea_tv_remote_connected(void)
+{
+#if TARGET_OS_TV
+	return (GCController.controllers.count > 0 || gTvRemote.pressSeen) ? 1 : 0;
+#else
+	return 0;
+#endif
+}
+
+extern "C" void gea_tv_remote_take_back(double take)
+{
+#if TARGET_OS_TV
+	gTvRemote.takeBack = take != 0;
+	if (!gTvRemote.takeBack) {
+		gTvRemote.held[GEA_TV_REMOTE_BACK] = false;
+		gTvRemote.presses[GEA_TV_REMOTE_BACK] = 0;
+	}
+	// With controller interaction enabled, the remote's presses also go to
+	// UIKit, which takes Back to the Home screen when the app passes it on.
+	GeaTVController *controller = (GeaTVController *)gGeaAppDelegate.window.rootViewController;
+	if ([controller isKindOfClass:GeaTVController.class]) {
+		controller.controllerUserInteractionEnabled = gTvRemote.takeBack ? NO : YES;
+	}
+#else
+	(void)take;
+#endif
 }
