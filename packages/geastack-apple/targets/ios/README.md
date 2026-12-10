@@ -39,7 +39,9 @@ folder, so it works on a hoisted npm install and on a linked checkout alike.
 The simulator path auto-picks an available iPhone simulator. Set
 `GEA_IOS_SIMULATOR_UDID` to force a specific device. By default, the script
 also opens Simulator.app for the selected device; set
-`GEA_IOS_OPEN_SIMULATOR=0` to leave the simulator GUI alone.
+`GEA_IOS_OPEN_SIMULATOR=0` to leave the simulator GUI alone. A simulator
+build compiles for this Mac's architecture only (arm64 on Apple Silicon), so
+it links against native libraries that ship that one slice.
 
 For an attached iPhone, the script uses Xcode's last selected development
 team when it can find one. You can also set your Apple development team
