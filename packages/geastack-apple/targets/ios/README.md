@@ -143,3 +143,57 @@ frameworks), `nativeIncludeDirectories`, `nativeResources` (directories copied
 into the bundle) and `tsconfig` (the TypeScript project the compiler reads).
 Native code can own part of the window as a host extension, a rendering
 surface for example, by registering itself through `main/gea_uikit_host.h`.
+
+### tvOS: reading the Siri Remote
+
+An app that mounts a gea root gets the remote as key events: the arrows,
+Enter for Select, Escape for Back. An app that draws for itself and mounts no
+root (a WebGL game through a host extension) reads it from
+`main/gea_tv_remote.h` instead, once a frame: which buttons are held, how many
+times each went down since it last asked, the touch surface's position, and
+whether the app or tvOS has the Back button. Back belongs to the app at
+launch; Apple expects Back on an app's first screen to return to the Home
+screen, so give it to tvOS there with `gea_tv_remote_take_back(0)` and take it
+back for play.
+
+The functions take and return numbers, so an app exposes them to TypeScript
+with a compiler plugin of its own, `<app>/tvos/geatsc-native-plugin.mjs` (or
+`geatsc-native-plugin.mjs` in an app that is its own `tvos` folder), which the
+build loads by itself:
+
+```js
+import { noPluginCapabilities } from '@geastack/compiler/plugin'
+
+const functions = [
+  ['tvRemotePressed', 'gea_tv_remote_pressed', 'double', 'double button'],
+  ['tvRemotePresses', 'gea_tv_remote_presses', 'double', 'double button'],
+  ['tvRemoteAxis', 'gea_tv_remote_axis', 'double', 'double axis'],
+  ['tvRemoteConnected', 'gea_tv_remote_connected', 'double', 'void'],
+  ['tvRemoteTakeBack', 'gea_tv_remote_take_back', 'void', 'double take'],
+]
+
+export default {
+  name: 'my-app-tv-remote',
+  instantiate: () => ({
+    producers: () => [],
+    lower: () => false,
+    capabilities: {
+      ...noPluginCapabilities,
+      hostFunctions: new Map(functions.map(([ts, c]) => [ts, c])),
+      hostPreambles: new Map(functions.map(([, c, ret, args]) => [c, [`extern "C" ${ret} ${c}(${args});`]])),
+    },
+  }),
+}
+```
+
+```ts
+declare function tvRemotePresses(button: number): number
+declare function tvRemoteTakeBack(take: number): void
+
+const SELECT = 4 // GEA_TV_REMOTE_SELECT, see gea_tv_remote.h
+if (tvRemotePresses(SELECT) > 0) startGame()
+```
+
+On a device the remote is read through GameController; in the simulator,
+where the remote is not a game controller, through UIKit presses. A game
+controller's buttons and left stick report on the same channels.
