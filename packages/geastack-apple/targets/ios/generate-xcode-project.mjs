@@ -70,12 +70,26 @@ const viewport = buildConfig.settings?.display || {}
 if ((viewport.width === undefined) !== (viewport.height === undefined))
   fail('Set both display.width and display.height for the UIKit rendering resolution.')
 
-const skipAppIcon = tvos || process.env.GEA_IOS_SKIP_APP_ICON === '1'
+// tvOS takes a brand-asset bundle (a layered icon and the top shelf pictures)
+// in place of the iOS AppIcon set; `gea apps apple-icons --platform tvos` makes
+// it from the app's icon, or from the layers it drew in icons/tvos/.
+const appIconName = tvos ? 'App Icon & Top Shelf Image' : 'AppIcon'
+let skipAppIcon = process.env.GEA_IOS_SKIP_APP_ICON === '1'
 
 fs.rmSync(projectPath, { recursive: true, force: true })
 fs.mkdirSync(path.join(projectPath, 'project.xcworkspace'), { recursive: true })
 fs.mkdirSync(path.join(projectPath, 'xcshareddata/xcschemes'), { recursive: true })
-if (!skipAppIcon) gea(['apps', 'apple-icons', appId, '--platform', 'ios', '--assets-dir', appIconAssetsDir])
+if (!skipAppIcon && tvos) {
+  try {
+    gea(['apps', 'apple-icons', appId, '--platform', 'tvos', '--assets-dir', appIconAssetsDir])
+  } catch {
+    // A CLI from before tvOS icons refuses the platform: build without one.
+    process.stderr.write('warning: this @geastack/cli makes no tvOS icon; update it to give the app one\n')
+    skipAppIcon = true
+  }
+} else if (!skipAppIcon) {
+  gea(['apps', 'apple-icons', appId, '--platform', 'ios', '--assets-dir', appIconAssetsDir])
+}
 
 const plistTemplate = fs.readFileSync(path.join(iosDir, tvos ? 'Info-tvOS.plist.in' : 'Info.plist.in'), 'utf8')
 fs.writeFileSync(
@@ -417,7 +431,7 @@ function buildSettings(configuration) {
   ]
   return `{
 				ALWAYS_SEARCH_USER_PATHS = NO;${skipAppIcon ? '' : `
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;`}
+				ASSETCATALOG_COMPILER_APPICON_NAME = ${q(appIconName)};`}
 				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
