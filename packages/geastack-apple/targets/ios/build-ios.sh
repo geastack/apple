@@ -369,6 +369,17 @@ if [[ "$DESTINATION" == "simulator" && "$SKIP_LAUNCH" != "1" ]]; then
 fi
 EXTRA_BUILD_SETTINGS=()
 EXTRA_XCODEBUILD_ARGS=()
+# A simulator runs this Mac's architecture only, but the generic destination
+# (gea build) and a Release build compile every simulator architecture: x86_64
+# too on Apple Silicon. A package's native library may have one slice (the
+# ANGLE of @geastack/native-webgl-angle is arm64), and the link then fails.
+if [[ "$DESTINATION" == "simulator" ]]; then
+  if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]]; then
+    EXTRA_BUILD_SETTINGS+=("ARCHS=arm64")
+  else
+    EXTRA_BUILD_SETTINGS+=("ARCHS=x86_64")
+  fi
+fi
 IOS_DEVICE_ID="${GEA_IOS_DEVICE_ID:-}"
 if [[ "$DESTINATION" == "device" ]]; then
   SDK="$DEVICE_SDK"
