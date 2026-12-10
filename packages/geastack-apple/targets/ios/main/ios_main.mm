@@ -39,6 +39,7 @@
 extern "C" int gea_embedded_now_ms(void);
 extern "C" void gea_ios_display_set_viewport_size(int width, int height);
 extern "C" const std::uint32_t *gea_ios_display_presented_pixels();
+extern "C" std::uint32_t gea_ios_display_presented_generation();
 extern "C" void gea_ios_touch_set_state(int touching, int x, int y);
 
 @class GeaAppDelegate;
@@ -682,6 +683,12 @@ static void dispatchRemoteKey(int keyCode)
 // The root view's size (height times scale, so a scale change shows) last
 // reported to the host extensions.
 @property(nonatomic, assign) CGSize extensionLayout;
+// The framebuffer generation the display view last drew. The view is redrawn
+// only when the presented pixels changed: each redraw makes Core Animation
+// clear and re-upload a full-window bitmap on the main thread (3840x2160 on an
+// Apple TV 4K), which an app drawing through a host extension, or through
+// native views, never shows.
+@property(nonatomic, assign) std::uint32_t displayedGeneration;
 - (void)installNativeRootView:(UIView *)view;
 @end
 
@@ -793,6 +800,9 @@ static void dispatchRemoteKey(int keyCode)
 	self.rootView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	self.displayView = [[GeaDisplayView alloc] initWithFrame:CGRectZero];
 	self.displayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	// tick: redraws only when the framebuffer changed, so a size change (a
+	// rotation) must redraw by itself instead of stretching the old bitmap.
+	self.displayView.contentMode = UIViewContentModeRedraw;
 	[self.rootView addSubview:self.displayView];
 	controller.view = self.rootView;
 	self.window.rootViewController = controller;
@@ -839,6 +849,7 @@ static void dispatchRemoteKey(int keyCode)
 	gea::framework::app::Application::init(viewportWidth, viewportHeight, devicePixelRatio);
 	if (extensionsBegun) gea_uikit_host_end_frame();
 	[self syncAppBackgroundColor];
+	self.displayedGeneration = gea_ios_display_presented_generation() - 1;
 	[self tick:nil];
 
 	self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
@@ -923,12 +934,20 @@ static void dispatchRemoteKey(int keyCode)
 		if (root < 0 || gea::framework::display::Underlay::active()) {
 			// Direct-canvas apps and composited underlays present the framework
 			// framebuffer. Remove native views that would cover that image.
-			if (renderer.hasNativeTree()) renderer.teardown();
+			if (renderer.hasNativeTree()) {
+				renderer.teardown();
+				// drawRect: drew nothing while the tree was up: show the framebuffer.
+				self.displayedGeneration = gea_ios_display_presented_generation() - 1;
+			}
 		} else {
 			renderer.sync(self.displayView, root);
 			[self.displayView syncNativeTextInputs];
 		}
-		[self.displayView setNeedsDisplay];
+		const std::uint32_t generation = gea_ios_display_presented_generation();
+		if (generation != self.displayedGeneration) {
+			self.displayedGeneration = generation;
+			[self.displayView setNeedsDisplay];
+		}
 	}
 }
 
