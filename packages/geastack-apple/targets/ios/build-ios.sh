@@ -88,19 +88,6 @@ export GEA_FW_INCLUDE_DIRS="$(gea_fw_include_flags | sed "s/^-I//")"
 # AudioToolbox Opus, the data directory). ios_websocket.mm already includes
 # websocket_apple.mm, so it is left out here.
 export GEA_FW_OBJCXX_SOURCES="$(gea_fw_objcxx_sources | grep -v "/websocket_apple\.mm$")"
-# A single app never compiles, includes or links GeaOS. GEA_GEAOS=1 requests a
-# GeaOS build: generate-xcode-project.mjs then adds these sources and include
-# roots, GEA_GEAOS=1 and the iOS GeaOS app host (main/ios_app_platform.mm).
-GEA_GEAOS_CXX_SOURCES=""
-GEA_GEAOS_INCLUDE_DIRS=""
-if [[ "${GEA_GEAOS:-0}" == "1" ]]; then
-  GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
-  [[ -f "$GEA_GEAOS_PACKAGE_DIR/geaos.h" ]] || { echo "GEA_GEAOS=1 but no @geastack/geaos at $GEA_GEAOS_PACKAGE_DIR (set GEA_GEAOS_PACKAGE_DIR)" >&2; exit 1; }
-  export GEA_GEAOS_PACKAGE_DIR
-  GEA_GEAOS_CXX_SOURCES="$(gea_geaos_cxx_sources)"
-  GEA_GEAOS_INCLUDE_DIRS="$(gea_geaos_include_flags | sed "s/^-I//")"
-fi
-export GEA_GEAOS_CXX_SOURCES GEA_GEAOS_INCLUDE_DIRS
 APP_ID="${1:-bouncing-balls-jsx}"
 DESTINATION="${2:-simulator}"
 export GEA_APPLE_UIKIT_PLATFORM="${3:-ios}"

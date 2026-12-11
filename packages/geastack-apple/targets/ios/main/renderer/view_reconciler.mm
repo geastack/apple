@@ -134,7 +134,7 @@ void applyViewStyle(UIView *view, const gea::embedded::ui::Node &node,
 	view.alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
 
 	view.backgroundColor = node.style.has_bg ? rgb565ToUIColor(node.style.bg_color) : UIColor.clearColor;
-	view.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, node.style.border_width)) * scale;
+	view.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, gea::embedded::ui::uniformBorderWidth(node.style))) * scale;
 	view.layer.borderColor = rgb565ToUIColor(node.style.border_color).CGColor;
 	const int tl = std::max<int>(0, node.style.border_radius[0]);
 	const int tr = std::max<int>(0, node.style.border_radius[1]);

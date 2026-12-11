@@ -54,8 +54,9 @@ configure_macos_output_namespace() {
     echo "Invalid macOS output tag '$output_tag' (use 1-64 characters: leading alphanumeric, then alphanumeric/._-)" >&2
     return 1
   fi
-  # Keep app ids as siblings inside a tag. macos_app_platform.mm walks from
-  # <namespace>/<app>/<Name>.app to <namespace> and appends the target app id.
+  # Keep app ids as siblings inside a tag, so an app that opens a sibling's
+  # bundle walks from <namespace>/<app>/<Name>.app to <namespace> and appends
+  # the target app id.
   MACOS_OUTPUT_SUBPATH=".namespaces/$output_tag/$app_id"
   MACOS_BUILD_LABEL="$app_id@$output_tag"
 }
@@ -174,16 +175,6 @@ GEA_ENGINE="$GEA_ENGINE_DIR"
 # reaches it, and the include roots come back empty -- every framework header
 # (app.h, display.h, pixel.h) then goes missing at the first compile.
 export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
-# A single app never compiles, includes or links GeaOS. GEA_GEAOS=1 requests a
-# GeaOS build instead: it adds the manifest's geaos sources and include root,
-# -DGEA_GEAOS=1 and the macOS GeaOS app host (main/macos_app_platform.mm).
-GEAOS_BUILD=0
-if [[ "${GEA_GEAOS:-0}" == "1" ]]; then
-  GEAOS_BUILD=1
-  GEA_GEAOS_PACKAGE_DIR="${GEA_GEAOS_PACKAGE_DIR:-$GEA_CORE/../geaos}"
-  [[ -f "$GEA_GEAOS_PACKAGE_DIR/geaos.h" ]] || { echo "GEA_GEAOS=1 but no @geastack/geaos at $GEA_GEAOS_PACKAGE_DIR (set GEA_GEAOS_PACKAGE_DIR)" >&2; exit 1; }
-  export GEA_GEAOS_PACKAGE_DIR
-fi
 # Shared component CSS (and the @font-face files it references). This was one
 # `lib/gea-embedded/components` tree before the split; each package that ships
 # components now carries its own, so both have to be named or the bundle
@@ -471,6 +462,8 @@ find_generation_input_newer_than() {
   local inputs=(
     "$GEA_CORE/scripts/build-gea-vite-geatsc.mjs"
     "$GEA_CORE/scripts/gea-bundle-type-hints.mjs"
+    "$GEA_CORE/scripts/gea-react-vite-plugin.mjs"
+    "$GEA_CORE/scripts/gea-vite-module-graph-plugin.mjs"
     "$GEA_CORE/scripts/gea-embedded-compat-transform.mjs"
     "$GEA_CORE/scripts/generate-gea-embedded-assets.mjs"
     "$GEA_CORE/scripts/generate-gea-embedded-fonts.mjs"
@@ -763,8 +756,7 @@ refresh_geatsc_runtime_assets() {
 }
 
 # Generate the app's C++ directly into GENERATED_DIR. One build is one app:
-# GeaOS is a separate product with its own build, and apps for it are compiled
-# separately, so nothing here bundles other apps into this binary.
+# nothing here bundles other apps into this binary.
 GENERATED_GEATSC_SOURCES=()
 GENERATED_FONT_CPP=""
 GENERATED_ASSETS_CPP=""
@@ -821,21 +813,38 @@ INCLUDES=(
 )
 # Framework include roots from the shared manifest (gea_sources.sh).
 while IFS= read -r __inc; do INCLUDES+=("$__inc"); done < <(gea_fw_include_flags)
-if [[ "$GEAOS_BUILD" == "1" ]]; then
-  while IFS= read -r __inc; do INCLUDES+=("$__inc"); done < <(gea_geaos_include_flags)
-fi
 SINGLE_APP_DIR="$(resolve_app_dir "$APP_ID")"
 if [[ -n "$SINGLE_APP_DIR" ]]; then
   INCLUDES+=(-I"$SINGLE_APP_DIR" -I"$SINGLE_APP_DIR/native")
+fi
+
+# Desktop screens exceed the embedded default of 512 nodes. An app that needs
+# more than 8192 (long lists drawn at once) sets `maxNodes` under
+# gea.targets.macos in its package.json, or in its macos.json. The tree links
+# nodes with 16-bit ids, so 32767 is the ceiling.
+GEA_MACOS_MAX_NODES=8192
+if [[ -n "$SINGLE_APP_DIR" ]]; then
+  GEA_MACOS_MAX_NODES="$(node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const read = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {});
+    const macos = read(path.join(process.argv[1], "package.json")).gea?.targets?.macos;
+    const fromPackage = macos && typeof macos === "object" ? macos.maxNodes : undefined;
+    const value = fromPackage ?? read(path.join(process.argv[1], "macos.json")).maxNodes ?? 8192;
+    if (!Number.isInteger(value) || value < 512 || value > 32767) {
+      console.error(`maxNodes must be an integer from 512 to 32767, got ${JSON.stringify(value)}`);
+      process.exit(1);
+    }
+    process.stdout.write(String(value));
+  ' "$SINGLE_APP_DIR")" || exit 1
 fi
 
 CXX_DEFINES=(
   # Workers and AudioWorklets run in their own runtime realms on macOS.
   -DGEA_RUNTIME_REALMS=1
   -DGEA_EMBEDDED_ENABLE_VIRTUAL_KEYBOARD=0
-  # Desktop screens exceed the embedded default of 512 nodes. Apply the
-  # capacity consistently to generated app code and every framework TU.
-  -DGEA_EMBEDDED_MAX_NODES=8192
+  # The node capacity applies consistently to generated app code and every framework TU.
+  -DGEA_EMBEDDED_MAX_NODES="$GEA_MACOS_MAX_NODES"
   -DGEA_EMBEDDED_MAX_IMAGES=8192
   # Canvas ctx.fillText glyphs: rasterize at runtime from the bundle's
   # Resources/Fonts TTFs (font_registry.mm's lookupRuntimeTtfFontForFamily).
@@ -971,11 +980,6 @@ CXX_SOURCES=(
 # gea::platform::* / service impls are esp32/web-only) so the curated set links.
 while IFS= read -r __cxxsrc; do CXX_SOURCES+=("$__cxxsrc"); done < <(gea_fw_cxx_sources | grep -vE "/(host/camera|runtime|services/[a-z_]+)\.cpp$")
 
-if [[ "$GEAOS_BUILD" == "1" ]]; then
-  CXX_DEFINES+=(-DGEA_GEAOS=1)
-  while IFS= read -r __cxxsrc; do CXX_SOURCES+=("$__cxxsrc"); done < <(gea_geaos_cxx_sources)
-fi
-
 GENERATED_OBJCXX_SOURCES=()
 # gea_app_entry.cpp provides Application::init/frame,
 # which calls the one __gea_top_level emitted by geatsc. In apple-native mode
@@ -1043,9 +1047,6 @@ MM_SOURCES=(
   "$ROOT_DIR/targets/macos/main/macos_network.mm"
   "$ROOT_DIR/targets/macos/main/macos_microphone.mm"
 )
-if [[ "$GEAOS_BUILD" == "1" ]]; then
-  MM_SOURCES+=("$ROOT_DIR/targets/macos/main/macos_app_platform.mm")
-fi
 # LocalNotifications: the UNUserNotificationCenter driver shared with iOS. An
 # older @geastack/host without it keeps the header's unsupported driver.
 if [[ -f "$GEA_HOST_DIR/host/local_notifications_apple.mm" ]]; then

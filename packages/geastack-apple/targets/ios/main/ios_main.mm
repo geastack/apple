@@ -575,7 +575,7 @@ int tvRemoteButtonForPress(UIPressType type)
 		field.userInteractionEnabled = !field.hidden;
 		field.alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
 		field.backgroundColor = node.style.has_bg ? rgb565ToUIColor(node.style.bg_color) : UIColor.clearColor;
-		field.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, node.style.border_width)) * canvasScale;
+		field.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, gea::embedded::ui::uniformBorderWidth(node.style))) * canvasScale;
 		field.layer.borderColor = rgb565ToUIColor(node.style.border_color).CGColor;
 		const int tl = std::max<int>(0, node.style.border_radius[0]);
 		const int tr = std::max<int>(0, node.style.border_radius[1]);

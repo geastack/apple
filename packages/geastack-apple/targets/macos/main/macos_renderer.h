@@ -12,6 +12,7 @@ struct NSEvent;
 struct NSWindow;
 #endif
 #include <CoreGraphics/CGGeometry.h>
+#include <vector>
 
 namespace gea::macos {
 
@@ -71,6 +72,13 @@ public:
 	// main window (flat or split panes) and each `<window>`'s content. Any
 	// separate sync() would evict the views of the roots it did not visit.
 	void syncRoots(const SyncRoot *roots, unsigned long count);
+	// After syncRoots kept the `<window>` roots: syncs only what
+	// Tree::takeDetachedSyncNodes reported in them -- each changed node's
+	// subtree, and the views that moved inside each re-laid box. False when a
+	// change cannot be placed that way; the caller then syncs the windows in
+	// full.
+	bool syncWindowChanges(const SyncRoot *roots, unsigned long count, const std::vector<int> &changed,
+	                       const std::vector<int> &relaid);
 #endif
 
 	// Drop all NSView associations and detach them from their parents.
