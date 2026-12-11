@@ -234,6 +234,8 @@ void useSoftwareTextMeasurement()
 	softwareTextMeasurement = true;
 }
 
+bool usesSoftwareTextMeasurement() { return softwareTextMeasurement; }
+
 int registerCustomTtfDirectory(NSString *directoryPath)
 {
 	NSFileManager *fm = [NSFileManager defaultManager];

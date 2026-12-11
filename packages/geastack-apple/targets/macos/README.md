@@ -289,11 +289,14 @@ the cache-file API, MediaRecorder, `uploadFile`/`downloadFile`, map tiles,
 `/sdcard/...` the same way on both. A file the app ships under `/sdcard` in its
 bundle resources stays readable until the app writes its own copy.
 
-One build is one app: a single app never compiles, includes or links GeaOS.
-GeaOS is a separate product with its own build; `GEA_GEAOS=1` requests that
-build, which adds the GeaOS sources and include root from core's source
-manifest, `-DGEA_GEAOS=1`, and `macos_app_platform.mm` (the GeaOS app host
-that launches other apps' bundles).
+One build is one app. `main/macos_main.mm` calls the neutral system-shell
+hooks in `host/system.h`: `gea::host::system::start(<app id>)` once launched
+(the id comes from the `com.gea.<id>` bundle identifier), and on every tick
+`wantsQuit()` (terminate, as for a closed window) and `idle()` (skip drawing
+while another app is on screen). With no shell installed they do nothing. A
+shell is linked by listing its sources in the app's own `gea.nativeSources`;
+the build compiles the app's `nativeSourcePaths` (`.c`, `.cpp`, `.mm`) from
+`gea apps inspect`.
 
 Stubbed in `main/macos_sensors.cpp`: the accelerometer/gyroscope (tilt 0,
 gravity on Z) and the embedded memory diagnostics (all zeros).

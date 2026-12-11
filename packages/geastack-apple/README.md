@@ -40,6 +40,19 @@ GEA_IOS_SKIP_LAUNCH=1 node_modules/@geastack/apple/targets/ios/build-ios.sh my-a
 Requires Xcode with the macOS, iOS and tvOS SDKs you target. Each target directory has its own
 README covering the renderer and project layout.
 
+A macOS app draws at most 8192 UI elements at once. Every element takes a slot
+from that pool and keeps it until it leaves the screen, so a screen that
+draws a long list in full can run out: the elements past the limit are not
+created, and the log says `[tree] node pool full`. Prefer a virtual list for
+long lists; otherwise raise the limit with `maxNodes` under
+`gea.targets.macos` in the app's `package.json` (or in its `macos.json`): an
+integer from 512 to 32767, the tree's 16-bit ceiling. The pool is allocated
+up front, so a larger one costs memory even when unused.
+
+```json
+{ "gea": { "targets": { "macos": { "maxNodes": 16384 } } } }
+```
+
 ## Using Apple frameworks from TypeScript
 
 Bindings are exported per framework, for example `@geastack/apple/UIKit`,
