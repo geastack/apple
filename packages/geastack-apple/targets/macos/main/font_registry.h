@@ -27,6 +27,8 @@ int registerCustomTtfDirectory(NSString *directoryPath);
 
 // Match software glyph layout and paint during offscreen capture.
 void useSoftwareTextMeasurement();
+// Whether text is measured by the framework's software fonts instead of AppKit.
+bool usesSoftwareTextMeasurement();
 
 // Picks the right NSLineBreakMode for `text` rendered in `font` within
 // `maxWidth` points. Returns word-wrap when every space-separated chunk fits

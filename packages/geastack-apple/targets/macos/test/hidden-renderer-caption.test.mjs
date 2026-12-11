@@ -39,7 +39,7 @@ namespace gea::macos::thermalright { bool enabled(){return false;} }
 static NSView*classIn(NSView*v,Class c){if([v isKindOfClass:c])return v;for(NSView*x in v.subviews)if(auto*y=classIn(x,c))return y;return nil;}
 static NSButton*buttonIn(NSView*v){if([v isKindOfClass:NSButton.class])return(NSButton*)v;for(NSView*c in v.subviews)if(auto*b=buttonIn(c))return b;return nil;}
 static void invariants(NSWindow*w){gea::macos::background_test::checkApplication(NSApp);assert(w&&!w.visible&&!w.keyWindow&&!w.mainWindow);assert(!NSApp.keyWindow&&!NSApp.mainWindow);}
-int main(){@autoreleasepool{
+int main(int argc, char **argv){@autoreleasepool{
  alarm(12);
  if(!gea::macos::background_test::enabled())gea::macos::background_test::refuse("explicit test mode required");
  const char*audio=getenv("GEA_AUDIO_DISABLED");if(!audio||strcmp(audio,"1"))gea::macos::background_test::refuse("audio fence required before NSApplication");
@@ -68,11 +68,23 @@ int main(){@autoreleasepool{
  gea::macos::background_test::present(w);invariants(w);
  int keys=0,downs=0,ups=0,clicks=0;
  tree.setEventListener(root,"keydown",[&](auto&e){if(e.key==" "){++keys;e.preventDefault();}});
- tree.setEventListener(node,"pointerdown",[&](auto&){++downs;});tree.setEventListener(node,"pointerup",[&](auto&){++ups;});tree.setEventListener(node,"click",[&](auto&){++clicks;});
+ tree.setEventListener(node,"pointerdown",[&](auto&){++downs;});tree.setEventListener(node,"pointerup",[&](auto&){++ups;});tree.setEventListener(node,"click",[&](auto&){
+  const std::string title = "Count: " + std::to_string(++clicks);
+  gea::embedded::ui::NodeHandle(node).setText(title.c_str());
+ });
  NSEvent*key=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:w.windowNumber context:nil characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:49];
  [view keyDown:key];assert(keys==1);invariants(w);
  NSButton*b=buttonIn(view);std::fprintf(stderr,"mounted button: found=%d window=%d hidden=%d width=%g height=%g\n",b!=nil,b.window==w,(int)b.hidden,b.bounds.size.width,b.bounds.size.height);assert(b&&b.window==w&&!b.hidden&&b.bounds.size.width==160&&b.bounds.size.height==40);
  assert([b.title isEqualToString:@"Native method"]);
+ // The DOM textContent bridge stores inline text on the button itself.
+ tree.removeNode(caption);
+ tree.setStyle(node,Property::Width,gea::embedded::ui::kUnset);
+ tree.setStyle(node,Property::Height,gea::embedded::ui::kUnset);
+ gea::embedded::ui::NodeHandle(node).setText("Count: 0");
+ tree.mount(root,640,400);
+ gea::macos::MacosRenderer::instance().sync(view,root);
+ assert(buttonIn(view)==b&&[b.title isEqualToString:@"Count: 0"]);
+ assert(b.bounds.size.width>0&&b.bounds.size.height>0);
  NSPoint local=NSMakePoint(NSMidX(b.bounds),NSMidY(b.bounds)),inView=[b convertPoint:local toView:view],inWindow=[b convertPoint:local toView:nil];
  NSView*hit=[view hitTest:inView];assert(hit==b||[hit isDescendantOf:b]);
  NSEvent*down=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:inWindow modifierFlags:0 timestamp:1 windowNumber:w.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
@@ -81,6 +93,12 @@ int main(){@autoreleasepool{
  // This is only the owned application's local queue, never CGEvent/global input.
  [app postEvent:up atStart:NO];[b mouseDown:down];invariants(w);
  assert(downs==1&&ups==1&&clicks==1);
+ gea::macos::MacosRenderer::instance().sync(view,root);
+ assert(buttonIn(view)==b&&[b.title isEqualToString:@"Count: 1"]);
+ if (argc == 2 && std::strcmp(argv[1], "--inline-title") == 0) {
+  std::puts("Native button caption: Count: 0 to Count: 1 after owned AppKit click");
+  return 0;
+ }
  int textInputs=0,sliderInputs=0,selectInputs=0;
  tree.setEventListener(input,"input",[&](auto&){++textInputs;});tree.setEventListener(slider,"input",[&](auto&){++sliderInputs;});tree.setEventListener(select,"input",[&](auto&){++selectInputs;});
  NSTextField*field=(NSTextField*)classIn(view,NSClassFromString(@"GeaInputField"));NSSlider*range=(NSSlider*)classIn(view,NSSlider.class);NSPopUpButton*popup=(NSPopUpButton*)classIn(view,NSPopUpButton.class);
