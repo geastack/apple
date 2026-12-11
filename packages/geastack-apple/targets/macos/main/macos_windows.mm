@@ -175,7 +175,7 @@ bool gLayoutForced = true;
 
 @class GeaWindowHost;
 @interface GeaWindows ()
-+ (void)updateActivationPolicy;
++ (BOOL)updateActivationPolicy;
 + (void)auxiliaryFrameFrom:(GeaWindowHost *)host;
 @end
 
@@ -370,8 +370,39 @@ static NSMutableArray<GeaWindowHost *> *gHosts = nil;
 - (void)present
 {
 	self.hiddenByUser = NO;
-	[GeaWindows updateActivationPolicy];
-	[NSApp activateIgnoringOtherApps:YES];
+	// A window takes over from the menu bar panel.
+	if (gea::host::MenuBar.active() && gea::host::MenuBar.shown()) gea::host::MenuBar.hide();
+	const BOOL becameRegular = [GeaWindows updateActivationPolicy];
+	if (becameRegular && NSApp.active) {
+		// The app was activated as an accessory (the panel click), so the Dock's
+		// Cmd-Tab order never saw it; turned regular while active, it is listed
+		// last, and activating an app that is already active changes nothing.
+		// Hand activation to the Dock (it raises no windows), and once this app
+		// has really resigned (deactivation is asynchronous), activate it again:
+		// a fresh activation as a regular app puts it first in Cmd-Tab.
+		NSWindow *window = self.window;
+		__block id observer = nil;
+		__block BOOL done = NO;
+		void (^reactivate)(void) = ^{
+			if (done) return;
+			done = YES;
+			if (observer) [NSNotificationCenter.defaultCenter removeObserver:observer];
+			observer = nil;
+			[NSApp activateIgnoringOtherApps:YES];
+			[window makeKeyAndOrderFront:nil];
+		};
+		observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification
+		                                                           object:NSApp
+		                                                            queue:NSOperationQueue.mainQueue
+		                                                       usingBlock:^(NSNotification *) { reactivate(); }];
+		NSRunningApplication *dock =
+		    [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject;
+		if (!dock || ![dock activateWithOptions:0]) [NSApp deactivate];
+		// Never left without the window if the resign does not come.
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), reactivate);
+	} else {
+		[NSApp activateIgnoringOtherApps:YES];
+	}
 	[self.window makeKeyAndOrderFront:nil];
 	if (self.content && self.window.firstResponder == self.window) [self.window makeFirstResponder:self.content];
 	if (@available(macOS 14.0, *)) {
@@ -495,15 +526,18 @@ static NSMutableArray<GeaWindowHost *> *gHosts = nil;
 
 // A menu bar app has no Dock icon or app menu; while one of its windows is
 // open it gets both (and Cmd-Tab), and gives them up when the last one closes.
-+ (void)updateActivationPolicy
+// Returns YES when this call turned the app regular.
++ (BOOL)updateActivationPolicy
 {
-	if (!gea::host::MenuBar.active()) return;
+	if (!gea::host::MenuBar.active()) return NO;
 	bool open = false;
 	for (GeaWindowHost *host in gHosts)
 		if (!host.hiddenByUser && !host.window.isMiniaturized) open = true;
 	const NSApplicationActivationPolicy wanted =
 	    open ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
-	if (NSApp.activationPolicy != wanted) [NSApp setActivationPolicy:wanted];
+	if (NSApp.activationPolicy == wanted) return NO;
+	[NSApp setActivationPolicy:wanted];
+	return open;
 }
 
 + (void)auxiliaryFrameFrom:(GeaWindowHost *)host
@@ -636,14 +670,23 @@ static NSMutableArray<GeaWindowHost *> *gHosts = nil;
 		gLastLayoutSerial = tree.refreshSerial();
 		gLayoutForced = false;
 	}
+	// What changed in the windows, node by node. Taken every pass so the record
+	// starts again from here.
+	std::vector<int> changedNodes, relaidBoxes;
+	const bool changesKnown = tree.takeDetachedSyncNodes(changedNodes, relaidBoxes);
 	// Nothing was laid out and nothing in a window changed: every view already
 	// shows the tree. Re-syncing would diff every node of every window (text
 	// attributes included) each frame for nothing -- the cost that made a long
 	// list in a `<window>` scroll at a few frames a second.
 	if (!laidOut && windowChanges == 0) return;
 	// The main window refreshing (a canvas repainting there) says nothing about
-	// the windows: they are walked only when something in them changed.
-	const bool syncWindows = layoutWindows || windowChanges != 0;
+	// the windows: they are walked only when something in them changed. A
+	// change that needed no full layout re-syncs just the nodes it touched (a
+	// virtual list recycling a row as it scrolls: that row, not the window).
+	bool scopedWindows = !layoutWindows && windowChanges != 0 && changesKnown;
+	for (GeaWindowHost *host in gHosts)
+		if (host.shell) scopedWindows = false;
+	const bool syncWindows = (layoutWindows || windowChanges != 0) && !scopedWindows;
 
 	std::vector<gea::macos::SyncRoot> roots;
 	if (mainShell) [mainShell appendSyncRoots:&roots];
@@ -660,6 +703,21 @@ static NSMutableArray<GeaWindowHost *> *gHosts = nil;
 			roots.push_back({host.content, child, static_cast<int>(layout.x), static_cast<int>(layout.y), node, !syncWindows});
 	}
 	gea::macos::MacosRenderer::instance().syncRoots(roots.data(), roots.size());
+	bool full = syncWindows;
+	if (scopedWindows && !gea::macos::MacosRenderer::instance().syncWindowChanges(roots.data(), roots.size(), changedNodes, relaidBoxes)) {
+		// A change the scoped sync could not place: the windows in full.
+		for (auto &root : roots) root.keep = false;
+		gea::macos::MacosRenderer::instance().syncRoots(roots.data(), roots.size());
+		full = true;
+	}
+	// A full sync already shows every change recorded since the layout above
+	// (a live resize runs this from windowDidResize:, and the display link
+	// would otherwise walk every window again for the same records).
+	if (full) {
+		(void)tree.takeDetachedRootChanges();
+		std::vector<int> changedAgain, relaidAgain;
+		(void)tree.takeDetachedSyncNodes(changedAgain, relaidAgain);
+	}
 }
 
 + (void)showAll

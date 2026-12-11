@@ -33,6 +33,10 @@ extern "C" double gea_host_image_acquire_asset_path(const char *, bool *owned) {
   return -1;
 }
 bool gea::platform::audio::AudioSystem::playFile(const std::string &) { return false; }
+// The engine's <lottie> element (engine 0.1.52+) reads its file through this.
+namespace gea::host {
+bool programAssetLookup(const char *, const unsigned char **, unsigned long *) { return false; }
+}
 `
 
 const cpp = (dir) => readdirSync(`${pkg}/${dir}`).filter((file) => file.endsWith('.cpp')).map((file) => `${pkg}/${dir}/${file}`)

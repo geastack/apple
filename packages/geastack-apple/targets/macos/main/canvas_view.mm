@@ -126,6 +126,14 @@ std::uint8_t *ensureScratch(size_t bytes)
 
 - (void)mouseDown:(NSEvent *)event
 {
+	// The click recognizer, which hands the keyboard back to the root on any
+	// other click, declines canvases: do the same here, so a canvas app's key
+	// listeners keep working after a click on it.
+	for (NSView *view = self.superview; view; view = view.superview) {
+		if (!view.acceptsFirstResponder) continue;
+		if (self.window.firstResponder != view) [self.window makeFirstResponder:view];
+		break;
+	}
 	[self dispatchMousePhase:gea::framework::events::TouchPhase::Down touching:true event:event];
 }
 

@@ -2,6 +2,7 @@
 #include "host/files.h"
 #include "host/menu_bar.h"
 #include "host/menu_bar.h"
+#include "host/system.h"
 #include "host/timers.h"
 #include "host/worker.h"
 #include "ui/tree_events.h"
@@ -9,6 +10,8 @@
 #import <objc/runtime.h>
 #import <GameController/GameController.h>
 #import <QuartzCore/CADisplayLink.h>
+#include <atomic>
+#include <thread>
 
 #if defined(GEA_NATIVE_DEBUGGER) && GEA_NATIVE_DEBUGGER
 extern void gea_macos_debugger_start();
@@ -43,10 +46,6 @@ struct GeaNativeTerminationGuard {
 };
 }
 
-#if GEA_GEAOS
-// GeaOS builds only (build-macos.sh with GEA_GEAOS=1): macos_app_platform.mm.
-namespace gea::macos { void installAppLauncherPlatform(const char *currentAppId); }
-#endif
 namespace gea::macos { void installWifiDriver(); int nodeIdForView(NSView *view); }
 
 #include "app.h"
@@ -499,16 +498,14 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	NSString *fontsDir = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"Fonts"];
 	gea::macos::registerCustomTtfDirectory(fontsDir);
 
-#if GEA_GEAOS
-	// GeaOS build: register the GeaOS host so JSX-level Apps.launch('foo') opens
-	// dist/foo/Foo.app and terminates this process. Derive the current app
-	// id from CFBundleIdentifier (set by Info.plist.in to com.gea.<id>).
+	// Tell an installed system shell which app this process runs (a no-op
+	// without one). The app id comes from CFBundleIdentifier, which
+	// Info.plist.in sets to com.gea.<id>.
 	{
 		NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
 		NSString *currentId = [bundleId hasPrefix:@"com.gea."] ? [bundleId substringFromIndex:8] : @"";
-		gea::macos::installAppLauncherPlatform(currentId.UTF8String);
+		gea::host::system::start(currentId.UTF8String);
 	}
-#endif
 
 	if (thermalrightTarget) {
 		NSLog(@"[gea-thermalright] headless display target %dx%d",
@@ -603,6 +600,11 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	// program's top level runs, as on iOS and tvOS.
 	gea_appkit_host_attach((__bridge void *)self.rootView, size.width, size.height,
 	                       self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 1.0);
+	// The native rounded bezel needs space beyond the title's text bounds.
+	// Reserve it during layout so the frame, hit area and flex spacing agree.
+	auto &sheet = gea::embedded::ui::StyleSheet::instance();
+	sheet.registerUserAgentElementRule("button", "box-sizing", "border-box");
+	sheet.registerUserAgentElementRule("button", "padding", "4px 12px");
 	gea_macos_smoke_log("[gea-macos] before Application::init");
 	// Seed the timer clock with the frame clock before the program's top level
 	// runs: a setTimeout scheduled during init otherwise reads the host's
@@ -638,8 +640,38 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	}
 }
 
+static std::atomic<double> gLastTickAt{0};
+
+// GEA_MACOS_STALL_LOG=1: a background thread reports when frames stop for
+// more than 250 ms, with the run loop mode the main thread is in.
+static void startStallWatchdog()
+{
+	if (!std::getenv("GEA_MACOS_STALL_LOG")) return;
+	std::thread([] {
+		bool stalled = false;
+		for (;;) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			const double last = gLastTickAt.load();
+			if (last == 0) continue;
+			const double gap = CFAbsoluteTimeGetCurrent() - last;
+			if (gap > 0.25 && !stalled) {
+				stalled = true;
+				CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
+				std::fprintf(stderr, "[gea-stall] no frame for %.0f ms, main run loop mode: %s\n", gap * 1000.0,
+				             mode ? [(__bridge NSString *)mode UTF8String] : "(none)");
+				if (mode) CFRelease(mode);
+			} else if (gap <= 0.25 && stalled) {
+				stalled = false;
+				std::fprintf(stderr, "[gea-stall] frames resumed\n");
+			}
+		}
+	}).detach();
+}
+
 - (void)startFrameTimer
 {
+	static bool watchdogStarted = false;
+	if (!watchdogStarted) { watchdogStarted = true; startStallWatchdog(); }
 #if defined(GEA_NATIVE_DEBUGGER) && GEA_NATIVE_DEBUGGER
 	gea_macos_debugger_start();
 #endif
@@ -755,7 +787,17 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 
 - (void)tick
 {
+	gLastTickAt.store(CFAbsoluteTimeGetCurrent());
 	gea::macos::background_test::checkApplication(NSApp);
+	// System shell hooks (no-ops without one): a shell asking this process to
+	// leave is treated like a closed window; while idle() says another app is
+	// on screen this tick draws nothing.
+	static bool frameShown = false;
+	if (gea::host::system::wantsQuit()) {
+		[NSApp terminate:nil];
+		return;
+	}
+	if (gea::host::system::idle(frameShown)) return;
 	if (getenv("GEA_MACOS_TICK_DEBUG")) {
 		static int tickCount = 0;
 		tickCount++;
@@ -772,6 +814,16 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	auto &tree = gea::embedded::ui::Tree::instance();
 	int root = tree.mountedRoot();
 	if (root < 0) return;
+	frameShown = true;
+	// Once the app is mounted the root takes the keyboard, so Escape, arrows
+	// and shortcuts reach its key listeners before anything has been clicked
+	// (an app that only draws a canvas has nothing a click would focus).
+	static bool keyboardGiven = false;
+	if (!keyboardGiven && self.window.isKeyWindow) {
+		keyboardGiven = true;
+		if (self.window.firstResponder == self.window && self.rootView.acceptsFirstResponder)
+			[self.window makeFirstResponder:self.rootView];
+	}
 
 	// Drive the CSS animation clock. The embedded runtime loop does this in
 	// core/packages/core/runtime.cpp (frame()); macOS has its own AppDelegate
@@ -930,8 +982,8 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
      [stepWindow setFrameOrigin:NSMakePoint(origin.x+[step[@"dx"] doubleValue],origin.y-[step[@"dy"] doubleValue])];
      replayLog(@{@"drag":step[@"label"] ?: @"", @"element":@(drag)});
     } else if ([step[@"kind"] isEqual:@"resizeWindow"]) {
-     // A new content size, as a resize drag ending there.
-     if (!step[@"window"]) replayFail(@"resizeWindow needs a window");
+     // A new content size, as a resize drag ending there (without `window`,
+     // the main window).
      [stepWindow setContentSize:NSMakeSize([step[@"width"] doubleValue],[step[@"height"] doubleValue])];
     } else if ([step[@"kind"] isEqual:@"closeWindow"]) {
      // The window's close button, as clicked.
@@ -972,6 +1024,25 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
       if (index<0) replayFail([NSString stringWithFormat:@"Menu has no %@",choose]);
       [menu performActionForItemAtIndex:index];
      }
+    } else if ([step[@"kind"] isEqual:@"trackMenu"]) {
+     // Opens the app menu titled `menu` and keeps it tracking for `seconds`,
+     // as a user holding it open does: the frames must keep coming meanwhile.
+     NSString *title=step[@"menu"] ?: @"";
+     NSMenu *open=nil;
+     for (NSMenuItem *top in NSApp.mainMenu.itemArray)
+      if ([top.submenu.title isEqualToString:title]) open=top.submenu;
+     if (!open) replayFail([NSString stringWithFormat:@"No menu %@",title]);
+     const double seconds=[step[@"seconds"] doubleValue] > 0 ? [step[@"seconds"] doubleValue] : 2.0;
+     NSMenu * __weak weakOpen=open;
+     NSTimer *close=[NSTimer timerWithTimeInterval:seconds repeats:NO block:^(NSTimer *t){(void)t;[weakOpen cancelTracking];}];
+     [[NSRunLoop mainRunLoop] addTimer:close forMode:NSRunLoopCommonModes];
+     // After this frame returns, as a click on the menu bar would.
+     NSView *anchor=stepWindow.contentView;
+     dispatch_async(dispatch_get_main_queue(), ^{
+      std::fprintf(stderr, "[gea-replay] trackMenu %s open\n", title.UTF8String);
+      [weakOpen popUpMenuPositioningItem:nil atLocation:NSMakePoint(20,20) inView:anchor];
+      std::fprintf(stderr, "[gea-replay] trackMenu %s closed\n", title.UTF8String);
+     });
     } else if ([step[@"kind"] isEqual:@"dumpLayout"]) {
      // Logs the engine layout of every node whose class contains `match`.
      NSString *match=step[@"match"] ?: @"";
@@ -1005,6 +1076,17 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
        [chain addObject:link];
       }
       entry[@"chain"]=chain;
+      // A canvas: its bitmap's size, and how many of 64 sample points in it
+      // are not black (what has been drawn, across the whole bitmap).
+      if (const auto *canvas=tree.canvas(i)) {
+       entry[@"bitmap"]=@[@(canvas->width()),@(canvas->height())];
+       int lit=0;
+       if (const auto *px=canvas->pixels()) for (int sy=0;sy<8;++sy) for (int sx=0;sx<8;++sx) {
+        int r,g,b,a; gea::framework::graphics::pixel::unpackNative8(px[(canvas->height()*(2*sy+1)/16)*canvas->width()+canvas->width()*(2*sx+1)/16],&r,&g,&b,&a);
+        if (r+g+b>24) ++lit;
+       }
+       entry[@"lit"]=@(lit);
+      }
       [nodes addObject:entry];
      }
      // Views over a point (`atX`,`atY`), stale ones included.
@@ -1024,7 +1106,11 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
        [walk2 addObjectsFromArray:v.subviews];
       }
      }
-     replayLog(@{@"dumpLayout":step[@"label"] ?: @"", @"nodes":nodes, @"at":at});
+     const NSSize content=stepWindow.contentView.bounds.size;
+     const NSSize rootSize=self.rootView.bounds.size;
+     replayLog(@{@"dumpLayout":step[@"label"] ?: @"", @"nodes":nodes, @"at":at,
+      @"window":@[@(content.width),@(content.height)], @"root":@[@(rootSize.width),@(rootSize.height)],
+      @"mount":@[@(gea::embedded::ui::Document::preferredMountWidth()),@(gea::embedded::ui::Document::preferredMountHeight())]});
     } else if ([step[@"kind"] isEqual:@"scrollBy"]) {
      // Scrolls the scroll view under (x,y) by `dy` points (positive = down),
      // as a finished scroll gesture leaves it: for checking layout and drawing
