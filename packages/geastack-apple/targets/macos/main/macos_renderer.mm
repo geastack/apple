@@ -427,6 +427,9 @@ static void geaControlInput(NSView *view, int nodeId, const char *value, const c
 @property(nonatomic, assign) int lastY;
 @property(nonatomic, assign) BOOL dragged;
 - (void)fire:(NSGestureRecognizer *)gr;
+- (void)fireSecondary:(NSGestureRecognizer *)gr;
+// The node a press of the secondary (right) button went down on; -1: none.
+@property(nonatomic, assign) int secondaryNodeId;
 @property(nonatomic, assign) BOOL ending;
 - (BOOL)closeInputBinding:(GeaNativeBinding *)binding;
 @end
@@ -586,6 +589,10 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
         gea::macos::publishControlEventBounds(nodeId);
         PointerEvent ev;
         ev.type = type;
+		// (the buttons as TouchRuntime's dispatchPointer gives them: a handler
+		// that reads `buttons` sees the press on a view as it does on a canvas)
+		ev.button = (type == PointerEventType::TouchStart || type == PointerEventType::TouchEnd || type == PointerEventType::Click) ? 0 : -1;
+		ev.buttons = activeTouch ? 1u : 0u;
 		ev.targetId = nodeId;
 		ev.pointerId = 1;
 		ev.x = px;
@@ -672,6 +679,56 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
           throw;
         }
         closeTerminal();
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+// The secondary (right) mouse button: pointerdown, pointermove while it is
+// held and pointerup, with `button` 2 and `buttons` 2, to the element it went
+// down on, as a browser gives them. It is no press of a control: no click
+// follows, the keyboard stays where it is and the primary button's press
+// (fire:) is not touched.
+- (void)fireSecondary:(NSGestureRecognizer *)gr
+{
+	using gea::framework::events::PointerEvent;
+	using gea::framework::events::PointerEventType;
+	NSView *root = self.rootView;
+	if (!root) return;
+	const NSPoint pInRoot = [gr locationInView:root];
+	const int x = static_cast<int>(std::lround(pInRoot.x)) + self.originX;
+	const int y = static_cast<int>(std::lround(root.bounds.size.height - pInRoot.y)) + self.originY;
+	auto send = [&](int nodeId, PointerEventType type, bool held) {
+		auto &tree = gea::embedded::ui::Tree::instance();
+		if (nodeId < 0 || nodeId >= tree.nodeCount()) return;
+		PointerEvent ev;
+		ev.type = type;
+		ev.button = type == PointerEventType::TouchMove ? -1 : 2;
+		ev.buttons = held ? 2u : 0u;
+		ev.targetId = nodeId;
+		ev.pointerId = 1;
+		ev.x = ev.clientX = ev.pageX = ev.screenX = x;
+		ev.y = ev.clientY = ev.pageY = ev.screenY = y;
+		tree.dispatchEvent(ev);
+	};
+	switch (gr.state) {
+	case NSGestureRecognizerStateBegan: {
+		NSView *hit = gea::macos::hitTestInRoot(root, pInRoot);
+		self.secondaryNodeId = hit ? gea::macos::nodeIdAtPoint(hit, [hit convertPoint:pInRoot fromView:root]) : -1;
+		send(self.secondaryNodeId, PointerEventType::TouchStart, true);
+		break;
+	}
+	case NSGestureRecognizerStateChanged:
+		send(self.secondaryNodeId, PointerEventType::TouchMove, true);
+		break;
+	case NSGestureRecognizerStateEnded:
+	case NSGestureRecognizerStateCancelled:
+	case NSGestureRecognizerStateFailed: {
+		const int nodeId = self.secondaryNodeId;
+		self.secondaryNodeId = -1;
+		send(nodeId, gr.state == NSGestureRecognizerStateEnded ? PointerEventType::TouchEnd : PointerEventType::PointerCancel, false);
 		break;
 	}
 	default:
@@ -3776,6 +3833,15 @@ void ensureRootClickBridge(NSView *parentForRoot, int originX, int originY)
 		// edit natively instead of being swallowed by this recognizer.
 		gr.delegate = bridge;
 		[parentForRoot addGestureRecognizer:gr];
+		// The same for the secondary (right) button: its own pointer events.
+		bridge.secondaryNodeId = -1;
+		NSPressGestureRecognizer *secondary =
+		    [[NSPressGestureRecognizer alloc] initWithTarget:bridge action:@selector(fireSecondary:)];
+		secondary.buttonMask = 0x2;
+		secondary.minimumPressDuration = 0;
+		secondary.allowableMovement = 10000;
+		secondary.delegate = bridge;
+		[parentForRoot addGestureRecognizer:secondary];
 	}
 	// One app-wide scroll monitor delivers `wheel` before AppKit routes the
 	// event to the view under the pointer (and up to its NSScrollView). A
