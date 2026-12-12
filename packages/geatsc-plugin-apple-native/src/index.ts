@@ -276,8 +276,10 @@ export function createAppleHostShims(metadata: AppleBridgeMetadata): HostShimDef
       const construct = objcBackedFrameworks.has(cls.framework)
         ? `${cls.wrapper}(gea::apple::objc::retain((__bridge void *)${objcAllocInitExpression(cls.name, constructor.selector, constructor.parameters ?? [])}))`
         : undefined
+      const existing = embeddedHostClasses[cls.name]
       embeddedHostClasses[cls.name] = {
-        ...embeddedHostClasses[cls.name],
+        ...existing,
+        wrapper: existing?.wrapper ?? cls.wrapper,
         ...(construct ? { construct } : { factory: constructor.thunk }),
       }
       if (!construct) hostExternDeclarations[constructor.thunk] = bridgeDeclaration(constructor.thunk, 'double', '')
@@ -858,7 +860,7 @@ function appendBridgeDeclarations(lines: string[], metadata: AppleBridgeMetadata
   const declarations = createAppleHostShims(metadata).hostExternDeclarations ?? {}
   const seen = new Set<string>()
   for (const name of Object.keys(declarations).sort()) {
-    const block = declarations[name]
+    const block = declarations[name] ?? []
     const signature = block.join('\n')
     if (seen.has(signature)) continue
     seen.add(signature)

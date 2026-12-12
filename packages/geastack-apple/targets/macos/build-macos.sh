@@ -1132,9 +1132,15 @@ set_obj_path() {
   OBJ_PATH_RESULT="$BUILD_DIR/${rel}${suffix}"
 }
 
+# Compute independent products in parallel, then add them in JavaScript
+# order. Keep the two roundings even when both operations share an expression.
+# Only generated code and its PCHs use these flags. Native DSP keeps its FMA.
+GEATSC_FP_FLAGS=(-ffp-contract=off -mllvm -force-ordered-reductions=true)
+
 compile_signature() {
   local kind="$1"
   {
+    case "$kind" in pch-*) printf 'generated-fp=%s\n' "${GEATSC_FP_FLAGS[*]}" ;; esac
     printf 'kind=%s\n' "$kind"
     printf 'opt=%s\n' "$GEA_MACOS_OPT_LEVEL"
     printf 'debug=%s\n' "$GEA_MACOS_DEBUG_INFO"
@@ -1292,12 +1298,12 @@ build_pch() {
     local status=0
     case "$kind" in
       cxx)
-        macos_run_tracked_child "${CLANGXX_CMD[@]}" -std=c++20 "$GEA_MACOS_OPT_LEVEL" "${CXX_DEFINES[@]}" "${INCLUDES[@]}" \
+        macos_run_tracked_child "${CLANGXX_CMD[@]}" -std=c++20 "$GEA_MACOS_OPT_LEVEL" "${GEATSC_FP_FLAGS[@]}" "${CXX_DEFINES[@]}" "${INCLUDES[@]}" \
           ${chainArgs[@]+"${chainArgs[@]}"} \
           -x c++-header -MMD -MP -MF "$depTmp" -MT "$pch" "$src" -o "$pchTmp" || status=$?
         ;;
       mm)
-        macos_run_tracked_child "${CLANGXX_CMD[@]}" -std=c++20 -ObjC++ -fobjc-arc "$GEA_MACOS_OPT_LEVEL" "${CXX_DEFINES[@]}" "${INCLUDES[@]}" \
+        macos_run_tracked_child "${CLANGXX_CMD[@]}" -std=c++20 -ObjC++ -fobjc-arc "$GEA_MACOS_OPT_LEVEL" "${GEATSC_FP_FLAGS[@]}" "${CXX_DEFINES[@]}" "${INCLUDES[@]}" \
           ${chainArgs[@]+"${chainArgs[@]}"} \
           -x objective-c++-header -MMD -MP -MF "$depTmp" -MT "$pch" "$src" -o "$pchTmp" || status=$?
         ;;
@@ -1621,6 +1627,7 @@ compile_with_ninja() {
   # edges used to cost several seconds of Bash process churn even when Ninja
   # itself needed only milliseconds to prove the graph clean.
   {
+    printf 'generated-fp=%s\n' "${GEATSC_FP_FLAGS[*]}"
     printf 'format=5\nuse-ninja-deps=1\n'
     printf 'clang='; printf '%s\037' "${CLANG_CMD[@]}"; printf '\n'
     printf 'clangxx='; printf '%s\037' "${CLANGXX_CMD[@]}"; printf '\n'
@@ -1730,7 +1737,7 @@ compile_with_ninja() {
           extra=""
           pch=""
           if is_geatsc_generated_source "$src"; then
-            extra="-Wno-parentheses-equality"
+            extra="-Wno-parentheses-equality ${GEATSC_FP_FLAGS[*]}"
             pch_for_source cxx "$src"
             if [[ -n "$PCH_FOR_SOURCE_RESULT" ]]; then
               pch="$PCH_FOR_SOURCE_RESULT"
@@ -1748,7 +1755,7 @@ compile_with_ninja() {
           extra=""
           pch=""
           if is_geatsc_generated_source "$src"; then
-            extra="-Wno-parentheses-equality"
+            extra="-Wno-parentheses-equality ${GEATSC_FP_FLAGS[*]}"
             pch_for_source mm "$src"
             if [[ -n "$PCH_FOR_SOURCE_RESULT" ]]; then
               pch="$PCH_FOR_SOURCE_RESULT"
@@ -1843,7 +1850,7 @@ queue_compile() {
   local depTmp
   local sigTmp
   local pchArgs=()
-  local generatedWarningArgs=()
+  local generatedArgs=()
   case "$kind" in
     c)   set_obj_path "$src" .o; obj="$OBJ_PATH_RESULT" ;;
     cxx) set_obj_path "$src" .cxx.o; obj="$OBJ_PATH_RESULT" ;;
@@ -1861,7 +1868,8 @@ queue_compile() {
     # values inside an extra pair of parentheses. Clang's default diagnostic
     # produces several notes per instantiation (thousands for Three.js apps),
     # adding log I/O and diagnostic work without identifying a source bug.
-    generatedWarningArgs=(-Wno-parentheses-equality)
+    generatedArgs=(-Wno-parentheses-equality "${GEATSC_FP_FLAGS[@]}")
+    sig+=$'\n'"generated-fp=${GEATSC_FP_FLAGS[*]}"
     case "$kind" in
       cxx|mm)
         pch_for_source "$kind" "$src"
@@ -1894,13 +1902,13 @@ queue_compile() {
       ;;
     cxx)
       ( "${CLANGXX_CMD[@]}" -std=c++20 "$GEA_MACOS_OPT_LEVEL" ${GEA_MACOS_DEBUG_INFO} "${CXX_DEFINES[@]}" "${INCLUDES[@]}" \
-          ${pchArgs[@]+"${pchArgs[@]}"} ${generatedWarningArgs[@]+"${generatedWarningArgs[@]}"} \
+          ${pchArgs[@]+"${pchArgs[@]}"} ${generatedArgs[@]+"${generatedArgs[@]}"} \
           -x c++ -MMD -MP -MF "$depTmp" -MT "$obj" -c "$src" -o "$objTmp" && \
           printf "%s\n" "$sig" > "$sigTmp" && mv "$objTmp" "$obj" && mv "$depTmp" "$obj.d" && mv "$sigTmp" "$sigFile" ) &
       ;;
     mm)
       ( "${CLANGXX_CMD[@]}" -std=c++20 -ObjC++ -fobjc-arc "$GEA_MACOS_OPT_LEVEL" ${GEA_MACOS_DEBUG_INFO} "${CXX_DEFINES[@]}" "${INCLUDES[@]}" \
-          ${pchArgs[@]+"${pchArgs[@]}"} ${generatedWarningArgs[@]+"${generatedWarningArgs[@]}"} \
+          ${pchArgs[@]+"${pchArgs[@]}"} ${generatedArgs[@]+"${generatedArgs[@]}"} \
           -MMD -MP -MF "$depTmp" -MT "$obj" -c "$src" -o "$objTmp" && \
           printf "%s\n" "$sig" > "$sigTmp" && mv "$objTmp" "$obj" && mv "$depTmp" "$obj.d" && mv "$sigTmp" "$sigFile" ) &
       ;;
