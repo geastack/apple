@@ -128,7 +128,10 @@ int main() { @autoreleasepool {
  resetDocumentEventListeners();
  // A regular mounted native root needs no private app-owned-editor marker.
  tree.setAttribute(root,"data-gea-inputs","false");
- tree.mount(root,200,100); int nodeDowns=0,documentDowns=0; bool stop=false;
+ // Match the native mount: with no focused input the engine targets the
+ // container's first child, the app root, rather than its first editor.
+ int container=tree.createView(); tree.setParent(root,container);
+ tree.mount(container,200,100); int nodeDowns=0,documentDowns=0; bool stop=false;
  gea::framework::events::PointerEvent *nodeEvent=nullptr;
  const auto workspaceKey=tree.setEventListener(root,"keydown",[&](auto &e){
   assert(e.code=="Space");++nodeDowns;nodeEvent=&e;e.preventDefault();if(stop)e.stopPropagation();
