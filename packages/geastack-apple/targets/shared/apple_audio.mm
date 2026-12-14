@@ -582,9 +582,9 @@ public:
 		}
 	}
 
-	std::uint64_t playPcmStream(PcmStreamMixer::Pull pull)
+	std::uint64_t playPcmStream(PcmStreamMixer::Pull pull, int channels = 1)
 	{
-		if (!pull) return 0;
+		if (!pull || (channels != 1 && channels != 2)) return 0;
 		ensureSetup();
 		{
 			std::lock_guard<std::mutex> guard(graphMutex_);
@@ -603,7 +603,7 @@ public:
 		}
 		const auto stream = [&] {
 			std::lock_guard<std::mutex> guard(streamWakeMutex_);
-			return streams_.add(std::move(pull));
+			return streams_.add(std::move(pull), channels);
 		}();
 		streamWake_.notify_one();
 		std::call_once(streamWorker_, [this] {
@@ -1432,6 +1432,11 @@ void AudioSystem::flushPlayback() { Engine::instance().flushPlayback(); }
 std::uint64_t AudioSystem::playPcmStream(PcmStreamMixer::Pull pull)
 {
 	return Engine::instance().playPcmStream(std::move(pull));
+}
+
+std::uint64_t AudioSystem::playPcmStream(PcmStreamMixer::Pull pull, int channels)
+{
+	return Engine::instance().playPcmStream(std::move(pull), channels);
 }
 
 void AudioSystem::stopPcmStream(std::uint64_t stream) { Engine::instance().stopPcmStream(stream); }
