@@ -133,6 +133,17 @@ args=(
   --out-dir "$GENERATED_DIR"
   "${build_font_args[@]}"
 )
+# The app's own compiler plugins, as on iOS and tvOS (build-ios.sh): every
+# gea.compilerPlugins entry, then <app>/watchos/geatsc-native-plugin.mjs if
+# there is one. The compiler loads a plugin named twice once.
+WATCHOS_APP_PLUGINS="$(node "$GEA_CLI" apps inspect "$APP_ID" --json | node -e '
+  const app = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  for (const plugin of app.compilerPlugins || [])
+    console.log(require("node:path").resolve(app.root, plugin));
+')" || exit 1
+while IFS= read -r plugin_path; do
+  [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
+done <<< "$WATCHOS_APP_PLUGINS"
 if [[ -f "$APP_ROOT/watchos/geatsc-native-plugin.mjs" ]]; then
   args+=(--extra-geatsc-plugin "$APP_ROOT/watchos/geatsc-native-plugin.mjs")
 fi

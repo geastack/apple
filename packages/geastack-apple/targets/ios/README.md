@@ -158,10 +158,9 @@ launch; Apple expects Back on an app's first screen to return to the Home
 screen, so give it to tvOS there with `gea_tv_remote_take_back(0)` and take it
 back for play.
 
-The functions take and return numbers, so an app exposes them to TypeScript
-with a compiler plugin of its own, `<app>/tvos/geatsc-native-plugin.mjs` (or
-`geatsc-native-plugin.mjs` in an app that is its own `tvos` folder), which the
-build loads by itself:
+An app exposes them to TypeScript with a compiler plugin of its own, as for
+any of its native code (see [App native code](#app-native-code) below). For
+example, `<app>/tvos/geatsc-native-plugin.mjs`:
 
 ```js
 import { noPluginCapabilities } from '@geastack/compiler/plugin'
@@ -199,3 +198,123 @@ if (tvRemotePresses(SELECT) > 0) startGame()
 On a device the remote is read through GameController; in the simulator,
 where the remote is not a game controller, through UIKit presses. A game
 controller's buttons and left stick report on the same channels.
+
+## App native code
+
+An app calls its own C, C++ or Objective-C++ code from TypeScript through a
+compiler plugin of its own. This works on iOS, tvOS and watchOS. The plugin
+maps a function the TypeScript declares to a C++ function and gives the C++
+declaration the generated code needs. The native source defines it.
+
+The build loads these plugins:
+
+- every file listed in `gea.compilerPlugins` in the app's `package.json`
+  (paths relative to the app), on every target;
+- `<app>/<ios|tvos|watchos>/geatsc-native-plugin.mjs`, if present, for that
+  target only. A tvOS app kept in its own `tvos` folder can also put it at the
+  app's root.
+
+Native sources go in `<app>/<ios|tvos|watchos>/` (the build compiles every
+`.c`, `.cc`, `.cpp`, `.m` and `.mm` file in it and its subfolders) or in
+`gea.targets.<ios|tvos>.nativeSources`.
+
+Values cross as follows:
+
+| TypeScript | C++ parameter | C++ result |
+|---|---|---|
+| `number` | `double` | `double` |
+| `boolean` | `bool` | `bool` |
+| `string` | `std::string` (UTF-8) | `std::string` (UTF-8) |
+| `Uint8Array` | `std::vector<std::uint8_t>` (a copy of the view's bytes) | `std::vector<std::uint8_t>` (becomes a new `Uint8Array`) |
+| no result | | `void` |
+
+Give C linkage (`extern "C"`) only to functions that take and return numbers
+and booleans. Declare and define the others as ordinary C++.
+
+`package.json`:
+
+```json
+"gea": { "compilerPlugins": ["native/plugin.mjs"] }
+```
+
+`native/plugin.mjs`:
+
+```js
+import { inertPluginInstance } from '@geastack/compiler/plugin'
+
+// [name in TypeScript, C++ function, its C++ declaration]
+const functions = [
+  ['scoresLoad', 'app_scores_load', 'std::vector<std::uint8_t> app_scores_load(std::string key);'],
+  ['scoresSave', 'app_scores_save', 'bool app_scores_save(std::string key, std::vector<std::uint8_t> bytes);'],
+  ['deviceName', 'app_device_name', 'std::string app_device_name();'],
+  ['remoteAxis', 'app_remote_axis', 'extern "C" double app_remote_axis(double axis);'],
+]
+
+export default {
+  name: 'my-app-native',
+  instantiate: () => ({
+    ...inertPluginInstance,
+    capabilities: {
+      ...inertPluginInstance.capabilities,
+      hostFunctions: new Map(functions.map(([ts, cpp]) => [ts, cpp])),
+      hostPreambles: new Map(
+        functions.map(([, cpp, declaration]) => [
+          cpp,
+          ['#include <cstdint>', '#include <string>', '#include <vector>', declaration],
+        ]),
+      ),
+    },
+  }),
+}
+```
+
+In TypeScript, declare each function and call it:
+
+```ts
+declare function scoresLoad(key: string): Uint8Array
+declare function scoresSave(key: string, bytes: Uint8Array): boolean
+declare function deviceName(): string
+
+const best = scoresLoad('best')
+const next = new Uint8Array(best.length + 1)
+next.set(best)
+next[best.length] = 42
+scoresSave('best', next)
+```
+
+`tvos/scores.mm`:
+
+```objc
+#import <UIKit/UIKit.h>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+std::vector<std::uint8_t> app_scores_load(std::string key) {
+  NSData *data = [NSUserDefaults.standardUserDefaults dataForKey:@(key.c_str())];
+  auto *bytes = static_cast<const std::uint8_t *>(data.bytes);
+  return std::vector<std::uint8_t>(bytes, bytes + data.length);
+}
+
+bool app_scores_save(std::string key, std::vector<std::uint8_t> bytes) {
+  NSData *data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
+  [NSUserDefaults.standardUserDefaults setObject:data forKey:@(key.c_str())];
+  return true;
+}
+
+std::string app_device_name() {
+  return UIDevice.currentDevice.name.UTF8String;
+}
+
+extern "C" double app_remote_axis(double axis) {
+  return axis;
+}
+```
+
+Every function the program calls must be defined, or the link fails. One the
+program never calls needs no definition, so one plugin can serve several
+targets.
+
+Do not define functions a package already declares for its own host, such as
+`gea_three_*` from `@geastack/native-webgl-angle`: the package may define them
+in a later release and the link will then fail with a duplicate symbol.
