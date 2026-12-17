@@ -197,26 +197,45 @@ if (tvRemotePresses(SELECT) > 0) startGame()
 
 On a device the remote is read through GameController; in the simulator,
 where the remote is not a game controller, through UIKit presses. A game
-controller's buttons and left stick report on the same channels.
+controller's D-pad, A, X and Menu buttons report on the same channels; the
+axes come from the first device GameController lists (a controller's left
+stick or the remote's touch surface). Its other buttons, triggers and right
+stick are not reported: read those with GameController in the app's own
+native code.
 
 ## App native code
 
-An app calls its own C, C++ or Objective-C++ code from TypeScript through a
-compiler plugin of its own. This works on iOS, tvOS and watchOS. The plugin
-maps a function the TypeScript declares to a C++ function and gives the C++
-declaration the generated code needs. The native source defines it.
+An app calls its own native code (C, C++, Objective-C or Objective-C++) from
+TypeScript through a compiler plugin of its own. This works on iOS, tvOS and
+watchOS. The plugin maps a function the TypeScript declares to a C++ function
+and gives the C++ declaration the generated code needs. The native source
+defines it.
 
-The build loads these plugins:
+The build passes the compiler these plugins, in this order:
 
-- every file listed in `gea.compilerPlugins` in the app's `package.json`
-  (paths relative to the app), on every target;
-- `<app>/<ios|tvos|watchos>/geatsc-native-plugin.mjs`, if present, for that
-  target only. A tvOS app kept in its own `tvos` folder can also put it at the
-  app's root.
+1. the plugins of the app's packages, which `gea build` and `gea run` find
+   (a package exporting `./geatsc-plugin`, or the app's own root
+   `geatsc-plugin.mjs` in their place);
+2. every file listed in `gea.compilerPlugins` in the app's `package.json`.
+   Each must be a file inside the app; the build stops on an absolute path, a
+   path outside the app or a missing file;
+3. `<app>/<ios|tvos|watchos>/geatsc-native-plugin.mjs`, if present, for that
+   target only. An app kept in a folder named after its target (`tvos`, say)
+   can put it at the app's root instead.
 
-Native sources go in `<app>/<ios|tvos|watchos>/` (the build compiles every
-`.c`, `.cc`, `.cpp`, `.m` and `.mm` file in it and its subfolders) or in
-`gea.targets.<ios|tvos>.nativeSources`.
+A later plugin wins when two map the same TypeScript name. The compiler loads
+a file named twice (or through a symlink) once, but refuses two different
+files that give their plugin the same `name`. So list a plugin in one place
+only: a `geatsc-native-plugin.mjs` that re-exports a `gea.compilerPlugins`
+file fails the build.
+
+Plugins apply to the app's main program only. Code in a worker or an audio
+worklet cannot call the app's native functions.
+
+The build compiles every `.c`, `.cc`, `.cpp`, `.m` and `.mm` file in
+`<app>/<ios|tvos|watchos>/` and its subfolders (not through a symlink), so
+put an app's native sources there. On iOS and tvOS, `gea.nativeSources` and
+`gea.targets.<ios|tvos>.nativeSources` add more; watchOS reads neither.
 
 Values cross as follows:
 
@@ -228,8 +247,15 @@ Values cross as follows:
 | `Uint8Array` | `std::vector<std::uint8_t>` (a copy of the view's bytes) | `std::vector<std::uint8_t>` (becomes a new `Uint8Array`) |
 | no result | | `void` |
 
+A string may hold any character, NUL included, so read it with `data()` and
+`size()` rather than `c_str()`. A string holding an unpaired surrogate arrives
+as bytes that are not valid UTF-8.
+
 Give C linkage (`extern "C"`) only to functions that take and return numbers
-and booleans. Declare and define the others as ordinary C++.
+and booleans, and declare those in the plugin with `extern "C"`. Declare and
+define the others as ordinary C++. A function written in C or Objective-C
+(`.c`, `.m`) has C linkage, so it can only take and return numbers and
+booleans (`bool` from `<stdbool.h>`).
 
 `package.json`:
 
@@ -282,7 +308,8 @@ next[best.length] = 42
 scoresSave('best', next)
 ```
 
-`tvos/scores.mm`:
+`tvos/scores.mm` (on watchOS, `UIDevice` is not available: take the name from
+`WKInterfaceDevice.currentDevice.name` in `<WatchKit/WatchKit.h>`):
 
 ```objc
 #import <UIKit/UIKit.h>
@@ -290,15 +317,22 @@ scoresSave('best', next)
 #include <string>
 #include <vector>
 
+static NSString *app_key(const std::string &key) {
+  return [[NSString alloc] initWithBytes:key.data() length:key.size() encoding:NSUTF8StringEncoding];
+}
+
 std::vector<std::uint8_t> app_scores_load(std::string key) {
-  NSData *data = [NSUserDefaults.standardUserDefaults dataForKey:@(key.c_str())];
+  NSString *name = app_key(key);
+  NSData *data = name ? [NSUserDefaults.standardUserDefaults dataForKey:name] : nil;
   auto *bytes = static_cast<const std::uint8_t *>(data.bytes);
   return std::vector<std::uint8_t>(bytes, bytes + data.length);
 }
 
 bool app_scores_save(std::string key, std::vector<std::uint8_t> bytes) {
+  NSString *name = app_key(key);
+  if (!name) return false;
   NSData *data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
-  [NSUserDefaults.standardUserDefaults setObject:data forKey:@(key.c_str())];
+  [NSUserDefaults.standardUserDefaults setObject:data forKey:name];
   return true;
 }
 
@@ -311,10 +345,14 @@ extern "C" double app_remote_axis(double axis) {
 }
 ```
 
-Every function the program calls must be defined, or the link fails. One the
-program never calls needs no definition, so one plugin can serve several
-targets.
+Every function the compiled program mentions must be defined, or the link
+fails. That includes a call in a branch that never runs and a function passed
+as a value. A function the plugin maps but the program never mentions needs no
+definition. So when code shared between targets calls a function, define it
+on every target that compiles that code.
 
 Do not define functions a package already declares for its own host, such as
 `gea_three_*` from `@geastack/native-webgl-angle`: the package may define them
-in a later release and the link will then fail with a duplicate symbol.
+in a later release and the link will then fail with a duplicate symbol. The
+one exception is `gea_three_gamepad_state`, behind `nativeGamepadState`, which
+that package leaves for the app to define and will not define itself.

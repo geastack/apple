@@ -166,11 +166,14 @@ while the app is on screen.
 
 ## App native code
 
-The app's own `.c`, `.cpp`, `.m` and `.mm` files in `<app>/watchos/` are
-compiled into the app. TypeScript calls them through a compiler plugin listed
-in `gea.compilerPlugins` or kept at `<app>/watchos/geatsc-native-plugin.mjs`.
-The iOS target's README, under "App native code", shows such a plugin and how
-numbers, booleans, strings and `Uint8Array`s cross.
+The build compiles every `.c`, `.cc`, `.cpp`, `.m` and `.mm` file in
+`<app>/watchos/` and its subfolders; `gea.nativeSources` does not apply here.
+TypeScript calls that code through a compiler plugin listed in
+`gea.compilerPlugins`, or kept at `<app>/watchos/geatsc-native-plugin.mjs`
+(or at the app's root, for an app kept in a folder named `watchos`). The iOS
+target's README, under "App native code", shows such a plugin, the order the
+build loads plugins in, and how numbers, booleans, strings and `Uint8Array`s
+cross.
 
 ## Limits
 
