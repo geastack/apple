@@ -164,6 +164,18 @@ primary action. Listen at the root:
 `Buttons` lists it once the app has started. watchOS only delivers the gesture
 while the app is on screen.
 
+## App native code
+
+The build compiles every `.c`, `.cc`, `.cpp`, `.m` and `.mm` file in
+`<app>/watchos/` and its subfolders, skipping symlinks; `gea.nativeSources` and
+`gea.targets.watchos.nativeSources` do not apply here.
+TypeScript calls that code through a compiler plugin listed in
+`gea.compilerPlugins`, or kept at `<app>/watchos/geatsc-native-plugin.mjs`
+(or at the app's root, for an app kept in a folder named `watchos`). The iOS
+target's README, under "App native code", shows such a plugin, the order the
+build loads plugins in, and how numbers, booleans, strings and `Uint8Array`s
+cross.
+
 ## Limits
 
 - Runtime `gea` apps only. Apple SDK bindings (`@geastack/apple/UIKit` and the
