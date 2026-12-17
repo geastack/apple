@@ -213,29 +213,38 @@ defines it.
 
 The build passes the compiler these plugins, in this order:
 
-1. the plugins of the app's packages, which `gea build` and `gea run` find
-   (a package exporting `./geatsc-plugin`, or the app's own root
-   `geatsc-plugin.mjs` in their place);
+1. the plugins of the app's packages (a package exporting `./geatsc-plugin`,
+   or the app's own root `geatsc-plugin.mjs` in their place). `gea build` and
+   `gea run` find these; running a target's build script directly skips them;
 2. every file listed in `gea.compilerPlugins` in the app's `package.json`.
-   Each must be a file inside the app; the build stops on an absolute path, a
-   path outside the app or a missing file;
+   Each must lead to a file inside the app, through a symlink only if its
+   target is inside the app too; the build stops on an absolute path, a path
+   outside the app or a missing file;
 3. `<app>/<ios|tvos|watchos>/geatsc-native-plugin.mjs`, if present, for that
    target only. An app kept in a folder named after its target (`tvos`, say)
    can put it at the app's root instead.
 
-A later plugin wins when two map the same TypeScript name. The compiler loads
-a file named twice (or through a symlink) once, but refuses two different
-files that give their plugin the same `name`. So list a plugin in one place
-only: a `geatsc-native-plugin.mjs` that re-exports a `gea.compilerPlugins`
-file fails the build.
+The compiler's built-in plugins come before all of these. Some packages'
+plugins, `@geastack/native-webgl-angle`'s among them, are replaced by a
+built-in one, so they sit there and not in step 1.
+
+When two plugins map the same TypeScript name, the later one wins. Lowering
+works the other way: the first plugin that handles an operation lowers it.
+The compiler loads a file named twice (or through a symlink) once, but refuses
+two different files that give their plugin the same `name`. So list a plugin
+in one place only: a `geatsc-native-plugin.mjs` that re-exports a
+`gea.compilerPlugins` file fails the build.
 
 Plugins apply to the app's main program only. Code in a worker or an audio
 worklet cannot call the app's native functions.
 
 The build compiles every `.c`, `.cc`, `.cpp`, `.m` and `.mm` file in
-`<app>/<ios|tvos|watchos>/` and its subfolders (not through a symlink), so
-put an app's native sources there. On iOS and tvOS, `gea.nativeSources` and
-`gea.targets.<ios|tvos>.nativeSources` add more; watchOS reads neither.
+`<app>/<ios|tvos|watchos>/` and its subfolders, so put an app's native sources
+there. It skips symlinks, to files and to folders alike. An app kept in a
+folder named after its target still keeps its sources in a subfolder of that
+name (`tvos/tvos/`, say). On iOS and tvOS, `gea.nativeSources` and
+`gea.targets.<ios|tvos>.nativeSources` add more; watchOS reads neither of
+those, nor `gea.targets.watchos.nativeSources`.
 
 Values cross as follows:
 
@@ -353,6 +362,8 @@ on every target that compiles that code.
 
 Do not define functions a package already declares for its own host, such as
 `gea_three_*` from `@geastack/native-webgl-angle`: the package may define them
-in a later release and the link will then fail with a duplicate symbol. The
-one exception is `gea_three_gamepad_state`, behind `nativeGamepadState`, which
-that package leaves for the app to define and will not define itself.
+in a later release and the link will then fail with a duplicate symbol. One of
+those has no definition in the package today: `gea_three_gamepad_state`,
+behind `nativeGamepadState` (as of `@geastack/native-webgl-angle` 0.1.30). An
+app that calls `nativeGamepadState` must define it, and should check each
+release of that package for a definition of its own.

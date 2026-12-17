@@ -78,7 +78,7 @@ fi
 # One `apps inspect` record serves the whole build: the app's folder, entry,
 # runtime and name here, its compiler plugins below.
 WATCHOS_APP_JSON="$(node "$GEA_CLI" apps inspect "$APP_ID" --json)" || {
-  echo "Unknown app id: $APP_ID" >&2
+  echo "Could not read app $APP_ID (unknown id or invalid package.json; see above)" >&2
   exit 1
 }
 APP_INFO="$(printf '%s' "$WATCHOS_APP_JSON" | node -e '
@@ -139,12 +139,13 @@ args=(
   --out-dir "$GENERATED_DIR"
   "${build_font_args[@]}"
 )
-# The app's compiler plugins, in build-ios.sh's order, so a later one wins a
-# host-function collision: the plugins of the app's packages (resolved by
-# `gea build`, src/macos/adapter.mjs), then every gea.compilerPlugins entry,
-# then <app>/watchos/geatsc-native-plugin.mjs, or the app's own root when the
-# app already is that folder. app-compiler-plugins.mjs refuses an entry the
-# CLI rejected rather than letting it resolve to the app's own folder.
+# The app's compiler plugins, in build-ios.sh's order: the plugins of the
+# app's packages (GEA_EXTRA_GEATSC_PLUGINS, set by `gea build`; unset when this
+# script runs directly), then every gea.compilerPlugins entry, then
+# <app>/watchos/geatsc-native-plugin.mjs, or the app's own root when the app
+# already is that folder. A later plugin wins a host-function mapping.
+# app-compiler-plugins.mjs refuses an entry that does not lead to a file
+# inside the app, including one the CLI blanked after rejecting it.
 if [[ -n "${GEA_EXTRA_GEATSC_PLUGINS:-}" ]]; then
   while IFS= read -r plugin_path; do
     [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
