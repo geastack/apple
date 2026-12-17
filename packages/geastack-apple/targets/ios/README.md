@@ -363,7 +363,7 @@ on every target that compiles that code.
 Do not define functions a package already declares for its own host, such as
 `gea_three_*` from `@geastack/native-webgl-angle`: the package may define them
 in a later release and the link will then fail with a duplicate symbol. One of
-those has no definition in the package today: `gea_three_gamepad_state`,
-behind `nativeGamepadState` (as of `@geastack/native-webgl-angle` 0.1.30). An
-app that calls `nativeGamepadState` must define it, and should check each
-release of that package for a definition of its own.
+those has no definition in the package (as of `@geastack/native-webgl-angle`
+0.1.30): `gea_three_gamepad_state`, behind `nativeGamepadState`. An app that
+calls `nativeGamepadState` defines it, with C linkage:
+`extern "C" double gea_three_gamepad_state(double channel)`.
