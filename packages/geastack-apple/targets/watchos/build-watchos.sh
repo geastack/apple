@@ -75,10 +75,16 @@ if [[ "$DESTINATION" != "simulator" && "$DESTINATION" != "device" ]]; then
   exit 2
 fi
 
-APP_INFO="$(node "$GEA_CLI" apps inspect "$APP_ID" --format shell)" || {
+# One `apps inspect` record serves the whole build: the app's folder, entry,
+# runtime and name here, its compiler plugins below.
+WATCHOS_APP_JSON="$(node "$GEA_CLI" apps inspect "$APP_ID" --json)" || {
   echo "Unknown app id: $APP_ID" >&2
   exit 1
 }
+APP_INFO="$(printf '%s' "$WATCHOS_APP_JSON" | node -e '
+  const app = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  process.stdout.write([app.root, app.entry, app.runtime, app.name].join("\t"));
+')" || exit 1
 
 IFS=$'\t' read -r APP_ROOT APP_ENTRY APP_RUNTIME APP_DISPLAY_NAME <<< "$APP_INFO"
 if [[ "$APP_RUNTIME" != "gea" ]]; then
@@ -133,19 +139,27 @@ args=(
   --out-dir "$GENERATED_DIR"
   "${build_font_args[@]}"
 )
-# The app's own compiler plugins, as on iOS and tvOS (build-ios.sh): every
-# gea.compilerPlugins entry, then <app>/watchos/geatsc-native-plugin.mjs if
-# there is one. The compiler loads a plugin named twice once.
-WATCHOS_APP_PLUGINS="$(node "$GEA_CLI" apps inspect "$APP_ID" --json | node -e '
-  const app = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-  for (const plugin of app.compilerPlugins || [])
-    console.log(require("node:path").resolve(app.root, plugin));
-')" || exit 1
+# The app's compiler plugins, in build-ios.sh's order, so a later one wins a
+# host-function collision: the plugins of the app's packages (resolved by
+# `gea build`, src/macos/adapter.mjs), then every gea.compilerPlugins entry,
+# then <app>/watchos/geatsc-native-plugin.mjs, or the app's own root when the
+# app already is that folder. app-compiler-plugins.mjs refuses an entry the
+# CLI rejected rather than letting it resolve to the app's own folder.
+if [[ -n "${GEA_EXTRA_GEATSC_PLUGINS:-}" ]]; then
+  while IFS= read -r plugin_path; do
+    [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
+  done <<< "${GEA_EXTRA_GEATSC_PLUGINS//:/$'\n'}"
+fi
+WATCHOS_APP_PLUGINS="$(node "$ROOT_DIR/targets/macos/app-compiler-plugins.mjs" "$WATCHOS_APP_JSON" --lines)" || exit 1
 while IFS= read -r plugin_path; do
   [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
 done <<< "$WATCHOS_APP_PLUGINS"
-if [[ -f "$APP_ROOT/watchos/geatsc-native-plugin.mjs" ]]; then
-  args+=(--extra-geatsc-plugin "$APP_ROOT/watchos/geatsc-native-plugin.mjs")
+native_plugin="$APP_ROOT/watchos/geatsc-native-plugin.mjs"
+if [[ ! -f "$native_plugin" && "$(basename "$APP_ROOT")" == "watchos" ]]; then
+  native_plugin="$APP_ROOT/geatsc-native-plugin.mjs"
+fi
+if [[ -f "$native_plugin" ]]; then
+  args+=(--extra-geatsc-plugin "$native_plugin")
 fi
 node "$GEA_CORE/scripts/build-gea-vite-geatsc.mjs" "${args[@]}"
 

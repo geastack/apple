@@ -1,8 +1,8 @@
 # @geastack/apple
 
 Apple platform support for GeaStack: generated TypeScript bindings for the
-Apple SDKs, and the macOS, iOS and tvOS native build targets that turn a compiled Gea
-app into an `.app`.
+Apple SDKs, and the macOS, iOS, tvOS and watchOS native build targets that turn
+a compiled Gea app into an `.app`.
 
 ```sh
 npm install @geastack/apple
