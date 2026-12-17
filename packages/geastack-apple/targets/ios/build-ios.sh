@@ -111,7 +111,7 @@ if [[ "$DESTINATION" != "simulator" && "$DESTINATION" != "device" ]] ||
 fi
 
 APP_INFO="$(node "$GEA_CLI" apps inspect "$APP_ID" --format shell)" || {
-  echo "Unknown app id: $APP_ID" >&2
+  echo "Could not read app $APP_ID (unknown id or invalid package.json; see above)" >&2
   exit 1
 }
 
@@ -179,13 +179,15 @@ generate_app() {
     --out-dir "$out_dir"
     "${build_font_args[@]}"
   )
-  # The app's compiler plugins, in the order build-macos.sh and the Windows
-  # target use, so a later one wins a host-function collision: the plugins of
-  # the app's packages (resolved by `gea build`, src/macos/adapter.mjs: a
-  # three.js app's WebGL lowering arrives this way), then every
+  # The app's compiler plugins, in this order: the plugins of the app's
+  # packages (GEA_EXTRA_GEATSC_PLUGINS, set by `gea build` in
+  # src/macos/adapter.mjs; unset when this script runs directly), then every
   # gea.compilerPlugins entry, then <app>/<ios|tvos>/geatsc-native-plugin.mjs.
-  # app-compiler-plugins.mjs refuses an entry the CLI rejected rather than
-  # letting it resolve to the app's own folder.
+  # macOS and Windows put the first two in the same order and have no third.
+  # A later plugin wins a host-function mapping; for lowering hooks the first
+  # one that handles an operation wins (compiler docs/CLI-PLUGINS.md).
+  # app-compiler-plugins.mjs refuses an entry that does not lead to a file
+  # inside the app, including one the CLI blanked after rejecting it.
   local plugin_path
   if [[ -n "${GEA_EXTRA_GEATSC_PLUGINS:-}" ]]; then
     while IFS= read -r plugin_path; do
