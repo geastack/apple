@@ -260,6 +260,15 @@ A string may hold any character, NUL included, so read it with `data()` and
 `size()` rather than `c_str()`. A string holding an unpaired surrogate arrives
 as bytes that are not valid UTF-8.
 
+Tag every function that takes a typed array with
+`/** @gea-host-no-property-writes */` on its declaration. Without the tag the
+compiler assumes the native code may change any object an argument leads to,
+the built-in `Object` included. A program that also calls `Object.assign`, as
+three.js does, then gets no certificate and the build stops. The tag states
+that the function changes no property of any JavaScript object; it may still
+keep the bytes it was given. A function whose arguments are all numbers or
+booleans needs no tag.
+
 Give C linkage (`extern "C"`) only to functions that take and return numbers
 and booleans, and declare those in the plugin with `extern "C"`. Declare and
 define the others as ordinary C++. A function written in C or Objective-C
@@ -307,6 +316,7 @@ In TypeScript, declare each function and call it:
 
 ```ts
 declare function scoresLoad(key: string): Uint8Array
+/** @gea-host-no-property-writes */
 declare function scoresSave(key: string, bytes: Uint8Array): boolean
 declare function deviceName(): string
 
