@@ -959,7 +959,11 @@ function appendFoundationStringConversions(lines: string[], metadata: AppleBridg
   lines.push('#if __has_include(<Foundation/Foundation.h>)')
   lines.push('namespace gea::apple::Foundation {')
   lines.push('NSString *toNSString(const std::string &value) {')
-  lines.push('  return [NSString stringWithUTF8String:value.c_str()];')
+  // Text that is not UTF-8 all through still makes a string: nil here
+  // crashes whoever is handed it.
+  lines.push('  NSString *text = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];')
+  lines.push('  if (!text) text = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSISOLatin1StringEncoding];')
+  lines.push('  return text ?: @"";')
   lines.push('}')
   lines.push('std::string fromNSString(NSString *value) {')
   lines.push('  if (!value) return {};')

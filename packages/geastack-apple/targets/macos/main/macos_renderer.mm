@@ -2420,21 +2420,33 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 	// transform-origin (px, py) in layer-local coords instead, compose
 	// translate(px,py) · rotate · translate(−px,−py): bring the pivot to
 	// the anchor, rotate, then send it back.
-	if (gea::embedded::ui::rstyle(node.style).transform_rotate != 0) {
-		const CGFloat degrees = static_cast<CGFloat>(gea::embedded::ui::rstyle(node.style).transform_rotate) / 10.0;
+	// Translate and scale ride the same layer transform: the box keeps its
+	// place in the layout and is drawn moved and scaled about the same pivot.
+	// Lengths are pixels, a percent translate is per mille of the box, a scale
+	// is per mille; Y goes up in the view, down in CSS.
+	const auto &transformStyle = gea::embedded::ui::rstyle(node.style);
+	const CGFloat moveX = static_cast<CGFloat>(gea::embedded::ui::composedTranslateX(transformStyle)) +
+	    static_cast<CGFloat>(gea::embedded::ui::composedTranslateXPercent(transformStyle)) / 1000.0 * w;
+	const CGFloat moveY = static_cast<CGFloat>(gea::embedded::ui::composedTranslateY(transformStyle)) +
+	    static_cast<CGFloat>(gea::embedded::ui::composedTranslateYPercent(transformStyle)) / 1000.0 * h;
+	const CGFloat scaleX = static_cast<CGFloat>(transformStyle.transform_scale_x) / 1000.0 * (static_cast<CGFloat>(transformStyle.scale_x) / 1000.0);
+	const CGFloat scaleY = static_cast<CGFloat>(transformStyle.transform_scale_y) / 1000.0 * (static_cast<CGFloat>(transformStyle.scale_y) / 1000.0);
+	if (transformStyle.transform_rotate != 0 || moveX != 0 || moveY != 0 || scaleX != 1 || scaleY != 1) {
+		const CGFloat degrees = static_cast<CGFloat>(transformStyle.transform_rotate) / 10.0;
 		const CGFloat radians = -degrees * (M_PI / 180.0);
 		// transform_origin is stored per-mille (0..1000) of the layer's
 		// bounds, in CSS coords (Y top→bottom). Convert to NSView local
 		// coords (Y bottom→top) so the pivot lines up with the visual
 		// position the CSS author intended.
-		const CGFloat px = static_cast<CGFloat>(gea::embedded::ui::rstyle(node.style).transform_origin_x) / 1000.0 * w;
-		const CGFloat cssPivotY = static_cast<CGFloat>(gea::embedded::ui::rstyle(node.style).transform_origin_y) / 1000.0 * h;
+		const CGFloat px = static_cast<CGFloat>(transformStyle.transform_origin_x) / 1000.0 * w;
+		const CGFloat cssPivotY = static_cast<CGFloat>(transformStyle.transform_origin_y) / 1000.0 * h;
 		const CGFloat py = h - cssPivotY;
 		CATransform3D t = CATransform3DIdentity;
-		t = CATransform3DTranslate(t, px, py, 0);
+		t = CATransform3DTranslate(t, px + moveX, py - moveY, 0);
 		t = CATransform3DRotate(t, radians, 0, 0, 1);
+		t = CATransform3DScale(t, scaleX, scaleY, 1);
 		t = CATransform3DTranslate(t, -px, -py, 0);
-		view.layer.transform = t;
+		if (!CATransform3DEqualToTransform(view.layer.transform, t)) view.layer.transform = t;
 	} else if (!CATransform3DIsIdentity(view.layer.transform)) {
 		view.layer.transform = CATransform3DIdentity;
 	}
@@ -2663,7 +2675,7 @@ void applyInputProps(GeaInputField *tf, const gea::embedded::ui::Node &node, int
 	NSMutableDictionary *attrs = textAttributes(tf.font, tf.textColor, node.style.text_decoration);
 
 	if (value) {
-		NSString *desired = [NSString stringWithUTF8String:value];
+		NSString *desired = [NSString stringWithUTF8String:value] ?: @"";
 		if (node.style.text_decoration != 0) {
 			NSAttributedString *decoratedValue = [[NSAttributedString alloc] initWithString:desired attributes:attrs];
 			if (![tf.attributedStringValue isEqualToAttributedString:decoratedValue]) tf.attributedStringValue = decoratedValue;
@@ -2675,7 +2687,7 @@ void applyInputProps(GeaInputField *tf, const gea::embedded::ui::Node &node, int
 
 	const char *placeholder = tree.getAttribute(nodeId, "placeholder");
 	if (placeholder && placeholder[0]) {
-		NSString *p = [NSString stringWithUTF8String:placeholder];
+		NSString *p = [NSString stringWithUTF8String:placeholder] ?: @"";
 		if (![tf.placeholderString isEqualToString:p]) tf.placeholderString = p;
 	}
 }
