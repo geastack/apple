@@ -260,6 +260,15 @@ A string may hold any character, NUL included, so read it with `data()` and
 `size()` rather than `c_str()`. A string holding an unpaired surrogate arrives
 as bytes that are not valid UTF-8.
 
+Tag every function that takes a typed array with
+`/** @gea-host-no-property-writes */` on its declaration. Without the tag the
+compiler assumes the native code may change any object an argument leads to,
+the built-in `Object` included. A program that also calls `Object.assign`, as
+three.js does, then gets no certificate and the build stops. The tag states
+that the function changes no property of any JavaScript object; it may still
+keep the bytes it was given. A function whose arguments are all numbers or
+booleans needs no tag.
+
 Give C linkage (`extern "C"`) only to functions that take and return numbers
 and booleans, and declare those in the plugin with `extern "C"`. Declare and
 define the others as ordinary C++. A function written in C or Objective-C
@@ -307,6 +316,7 @@ In TypeScript, declare each function and call it:
 
 ```ts
 declare function scoresLoad(key: string): Uint8Array
+/** @gea-host-no-property-writes */
 declare function scoresSave(key: string, bytes: Uint8Array): boolean
 declare function deviceName(): string
 
@@ -363,7 +373,7 @@ on every target that compiles that code.
 Do not define functions a package already declares for its own host, such as
 `gea_three_*` from `@geastack/native-webgl-angle`: the package may define them
 in a later release and the link will then fail with a duplicate symbol. One of
-those has no definition in the package today: `gea_three_gamepad_state`,
-behind `nativeGamepadState` (as of `@geastack/native-webgl-angle` 0.1.30). An
-app that calls `nativeGamepadState` must define it, and should check each
-release of that package for a definition of its own.
+those has no definition in the package (as of `@geastack/native-webgl-angle`
+0.1.30): `gea_three_gamepad_state`, behind `nativeGamepadState`. An app that
+calls `nativeGamepadState` defines it, with C linkage:
+`extern "C" double gea_three_gamepad_state(double channel)`.
