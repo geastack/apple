@@ -163,14 +163,9 @@ generate_app() {
     return 1
   fi
   local args=(
-    # Which platform's SDK the bridge metadata describes. It defaults to the
-    # empty string, meaning "no platform filter", and the filter is not
-    # cosmetic: `writeAppleNativeMetadata` strips the off-platform frameworks'
-    # functions and members, so an unfiltered metadata declares AppKit's
-    # `installRootView` alongside UIKit's in an iOS app's bridge -- a free
-    # function no iOS target defines. `build-macos.sh` passes `macos` for the
-    # same reason; iOS was simply never given its half.
-    --apple-platform ios
+    # Report the actual destination to compiler plugins. Both destinations
+    # use UIKit, but tvOS has its own build configuration and plugin hooks.
+    --apple-platform "$GEA_APPLE_UIKIT_PLATFORM"
     # The plugin is resolved above the way build-macos.sh resolves it: from the
     # app's node_modules, or the sibling package inside this repository.
     --geatsc-apple-native-plugin "$GEA_APPLE_NATIVE_PLUGIN/dist/index.js"
