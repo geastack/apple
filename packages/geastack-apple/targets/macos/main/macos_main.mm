@@ -125,6 +125,21 @@ static int geaKeyboardTarget(int root) {
 #include "macos_key_event.h"
 #include "macos_content_view.h"
 #include "macos_windows.h"
+
+// The app's main window: lets a `data-window-drag` element of the app's own
+// top bar move it, as a `<window>`'s does.
+@interface GeaMainWindow : NSWindow
+@end
+
+@implementation GeaMainWindow
+- (void)sendEvent:(NSEvent *)event
+{
+	if (event.type == NSEventTypeLeftMouseDown &&
+	    [GeaWindows dragMainWindow:self withEvent:event root:gea::embedded::ui::Tree::instance().mountedRoot()])
+		return;
+	[super sendEvent:event];
+}
+@end
 // The app's `cssDevicePixelRatio` (window.json): points per CSS px, 1 unless
 // the app declares another. The window size stays in points.
 static double gMacosCssDevicePixelRatio = 1.0;
@@ -533,6 +548,7 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	int minW = 200, minH = 200;
 	NSString *windowTitle = @"gea";
 	BOOL fullSizeContentView = NO;
+	BOOL unifiedTitleBar = NO;
 	BOOL transparentTitleBar = NO;
 	BOOL titleHidden = NO;
 	BOOL startFullscreen = NO;
@@ -555,6 +571,11 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 			id t  = win[@"title"];  if ([t isKindOfClass:[NSString class]] && [(NSString *)t length] > 0) windowTitle = t;
 			id fsc = win[@"fullSizeContentView"]; if ([fsc respondsToSelector:@selector(boolValue)]) fullSizeContentView = [fsc boolValue];
 			id ttb = win[@"titleBarTransparent"]; if ([ttb respondsToSelector:@selector(boolValue)]) transparentTitleBar = [ttb boolValue];
+			// "unified": the tall title bar of Apple's own apps -- the traffic
+			// lights centred in a toolbar-height band that the app's content
+			// fills (its top bar sits beside them; `data-window-drag` moves it).
+			id tb = win[@"titleBar"];
+			if ([tb isKindOfClass:[NSString class]] && [(NSString *)tb isEqualToString:@"unified"]) unifiedTitleBar = YES;
 			id tv  = win[@"titleVisibility"];
 			if ([tv isKindOfClass:[NSString class]] && [(NSString *)tv isEqualToString:@"hidden"]) titleHidden = YES;
 			id ap = win[@"appearance"];
@@ -569,8 +590,13 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	NSRect frame = NSMakeRect(0, 0, winW, winH);
 	NSUInteger styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
 	                       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+	if (unifiedTitleBar) {
+		fullSizeContentView = YES;
+		transparentTitleBar = YES;
+		titleHidden = YES;
+	}
 	if (fullSizeContentView) styleMask |= NSWindowStyleMaskFullSizeContentView;
-	self.window = [[NSWindow alloc] initWithContentRect:frame
+	self.window = [[GeaMainWindow alloc] initWithContentRect:frame
 	                                          styleMask:styleMask
 	                                            backing:NSBackingStoreBuffered
 	                                              defer:NO];
@@ -579,6 +605,14 @@ static __weak AppDelegate *gGeaAppDelegate = nil;
 	self.window.delegate = self;
 	if (transparentTitleBar) self.window.titlebarAppearsTransparent = YES;
 	if (titleHidden) self.window.titleVisibility = NSWindowTitleHidden;
+	if (unifiedTitleBar) {
+		// An empty toolbar is what makes the band toolbar-tall and centres the
+		// window buttons in it; transparent, it shows the app's content.
+		NSToolbar *band = [[NSToolbar alloc] initWithIdentifier:@"gea.titlebar"];
+		band.allowsUserCustomization = NO;
+		self.window.toolbar = band;
+		if (@available(macOS 11.0, *)) self.window.toolbarStyle = NSWindowToolbarStyleUnified;
+	}
 	if ([appearanceName isEqualToString:@"dark"]) {
 		self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
 	} else if ([appearanceName isEqualToString:@"light"]) {
@@ -991,11 +1025,12 @@ static void startStallWatchdog()
      // A drag from (x,y) by (dx,dy) points: the point must be on a
      // `data-window-drag` area (as a real drag's would); the window then moves
      // as performWindowDragWithEvent moves it.
-     if (!step[@"window"]) replayFail(@"dragWindow needs a window");
+     // Without `window`, the main window (its app's own top bar).
      const int x=[step[@"x"] intValue], y=[step[@"y"] intValue];
      const NSPoint inWindow=[stepRoot convertPoint:NSMakePoint(x,stepRoot.bounds.size.height-y) toView:nil];
      const int node=gea::macos::nodeAtWindowPoint(stepWindow,inWindow,nullptr,nullptr);
-     const int drag=node>=0 ? [GeaWindows windowDragElementForNode:node window:stepWindow] : -1;
+     const int drag=node<0 ? -1 : step[@"window"] ? [GeaWindows windowDragElementForNode:node window:stepWindow]
+                                                  : [GeaWindows windowDragElementForNode:node root:gea::embedded::ui::Tree::instance().mountedRoot()];
      if (drag<0) replayFail([NSString stringWithFormat:@"No drag area under %@",step[@"label"]]);
      const NSPoint origin=stepWindow.frame.origin;
      [stepWindow setFrameOrigin:NSMakePoint(origin.x+[step[@"dx"] doubleValue],origin.y-[step[@"dy"] doubleValue])];

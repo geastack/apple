@@ -35,6 +35,11 @@
 // and the `data-window-drag` element a mouse-down there would drag by (-1).
 + (BOOL)performWindowActionForNode:(int)node window:(NSWindow *)window;
 + (int)windowDragElementForNode:(int)node window:(NSWindow *)window;
+// The main window's share of the app chrome a `<window>` gets: a mouse-down on
+// a `data-window-drag` element under `root` moves the window (a double-click
+// zooms or minimizes, per the system setting). YES when it took the event.
++ (BOOL)dragMainWindow:(NSWindow *)window withEvent:(NSEvent *)event root:(int)root;
++ (int)windowDragElementForNode:(int)node root:(int)root;
 // That window's `<window>` node, or -1.
 + (int)nodeForWindow:(NSWindow *)window;
 // Every open window, for the replay log: title, windowNumber, size, visible, key, shell, chrome.
