@@ -1151,6 +1151,10 @@ NSView *makeCanvasView()
 NSView *makeScrollView()
 {
 	NSScrollView *sv = [[GeaScrollView alloc] initWithFrame:NSZeroRect];
+	// The engine places the document itself. Left on, AppKit insets it for a
+	// full-size content view's title bar band and every scrolling box's content
+	// sat that much low, always taller than its box and always scrollable.
+	sv.automaticallyAdjustsContentInsets = NO;
 	sv.hasVerticalScroller = YES;
 	sv.hasHorizontalScroller = NO;
 	sv.autohidesScrollers = YES;
