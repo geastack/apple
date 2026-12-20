@@ -158,10 +158,9 @@ launch; Apple expects Back on an app's first screen to return to the Home
 screen, so give it to tvOS there with `gea_tv_remote_take_back(0)` and take it
 back for play.
 
-The functions take and return numbers, so an app exposes them to TypeScript
-with a compiler plugin of its own, `<app>/tvos/geatsc-native-plugin.mjs` (or
-`geatsc-native-plugin.mjs` in an app that is its own `tvos` folder), which the
-build loads by itself:
+An app exposes them to TypeScript with a compiler plugin of its own, as for
+any of its native code (see [App native code](#app-native-code) below). For
+example, `<app>/tvos/geatsc-native-plugin.mjs`:
 
 ```js
 import { noPluginCapabilities } from '@geastack/compiler/plugin'
@@ -198,4 +197,173 @@ if (tvRemotePresses(SELECT) > 0) startGame()
 
 On a device the remote is read through GameController; in the simulator,
 where the remote is not a game controller, through UIKit presses. A game
-controller's buttons and left stick report on the same channels.
+controller's D-pad, A, X and Menu buttons report on the same channels; the
+axes come from the first device GameController lists (a controller's left
+stick or the remote's touch surface). Its other buttons, triggers and right
+stick are not reported: read those with GameController in the app's own
+native code.
+
+## App native code
+
+An app calls its own native code (C, C++, Objective-C or Objective-C++) from
+TypeScript through a compiler plugin of its own. This works on iOS, tvOS and
+watchOS. The plugin maps a function the TypeScript declares to a C++ function
+and gives the C++ declaration the generated code needs. The native source
+defines it.
+
+The build passes the compiler these plugins, in this order:
+
+1. the plugins of the app's packages (a package exporting `./geatsc-plugin`,
+   or the app's own root `geatsc-plugin.mjs` in their place). `gea build` and
+   `gea run` find these; running a target's build script directly skips them;
+2. every file listed in `gea.compilerPlugins` in the app's `package.json`.
+   Each must lead to a file inside the app, through a symlink only if its
+   target is inside the app too; the build stops on an absolute path, a path
+   outside the app or a missing file;
+3. `<app>/<ios|tvos|watchos>/geatsc-native-plugin.mjs`, if present, for that
+   target only. An app kept in a folder named after its target (`tvos`, say)
+   can put it at the app's root instead.
+
+The compiler's built-in plugins come before all of these. Some packages'
+plugins, `@geastack/native-webgl-angle`'s among them, are replaced by a
+built-in one, so they sit there and not in step 1.
+
+When two plugins map the same TypeScript name, the later one wins. Lowering
+works the other way: the first plugin that handles an operation lowers it.
+The compiler loads a file named twice (or through a symlink) once, but refuses
+two different files that give their plugin the same `name`. So list a plugin
+in one place only: a `geatsc-native-plugin.mjs` that re-exports a
+`gea.compilerPlugins` file fails the build.
+
+Plugins apply to the app's main program only. Code in a worker or an audio
+worklet cannot call the app's native functions.
+
+The build compiles every `.c`, `.cc`, `.cpp`, `.m` and `.mm` file in
+`<app>/<ios|tvos|watchos>/` and its subfolders, so put an app's native sources
+there. It skips symlinks, to files and to folders alike. An app kept in a
+folder named after its target still keeps its sources in a subfolder of that
+name (`tvos/tvos/`, say). On iOS and tvOS, `gea.nativeSources` and
+`gea.targets.<ios|tvos>.nativeSources` add more; watchOS reads neither of
+those, nor `gea.targets.watchos.nativeSources`.
+
+Values cross as follows:
+
+| TypeScript | C++ parameter | C++ result |
+|---|---|---|
+| `number` | `double` | `double` |
+| `boolean` | `bool` | `bool` |
+| `string` | `std::string` (UTF-8) | `std::string` (UTF-8) |
+| `Uint8Array` | `std::vector<std::uint8_t>` (a copy of the view's bytes) | `std::vector<std::uint8_t>` (becomes a new `Uint8Array`) |
+| no result | | `void` |
+
+A string may hold any character, NUL included, so read it with `data()` and
+`size()` rather than `c_str()`. A string holding an unpaired surrogate arrives
+as bytes that are not valid UTF-8.
+
+Give C linkage (`extern "C"`) only to functions that take and return numbers
+and booleans, and declare those in the plugin with `extern "C"`. Declare and
+define the others as ordinary C++. A function written in C or Objective-C
+(`.c`, `.m`) has C linkage, so it can only take and return numbers and
+booleans (`bool` from `<stdbool.h>`).
+
+`package.json`:
+
+```json
+"gea": { "compilerPlugins": ["native/plugin.mjs"] }
+```
+
+`native/plugin.mjs`:
+
+```js
+import { inertPluginInstance } from '@geastack/compiler/plugin'
+
+// [name in TypeScript, C++ function, its C++ declaration]
+const functions = [
+  ['scoresLoad', 'app_scores_load', 'std::vector<std::uint8_t> app_scores_load(std::string key);'],
+  ['scoresSave', 'app_scores_save', 'bool app_scores_save(std::string key, std::vector<std::uint8_t> bytes);'],
+  ['deviceName', 'app_device_name', 'std::string app_device_name();'],
+  ['remoteAxis', 'app_remote_axis', 'extern "C" double app_remote_axis(double axis);'],
+]
+
+export default {
+  name: 'my-app-native',
+  instantiate: () => ({
+    ...inertPluginInstance,
+    capabilities: {
+      ...inertPluginInstance.capabilities,
+      hostFunctions: new Map(functions.map(([ts, cpp]) => [ts, cpp])),
+      hostPreambles: new Map(
+        functions.map(([, cpp, declaration]) => [
+          cpp,
+          ['#include <cstdint>', '#include <string>', '#include <vector>', declaration],
+        ]),
+      ),
+    },
+  }),
+}
+```
+
+In TypeScript, declare each function and call it:
+
+```ts
+declare function scoresLoad(key: string): Uint8Array
+declare function scoresSave(key: string, bytes: Uint8Array): boolean
+declare function deviceName(): string
+
+const best = scoresLoad('best')
+const next = new Uint8Array(best.length + 1)
+next.set(best)
+next[best.length] = 42
+scoresSave('best', next)
+```
+
+`tvos/scores.mm` (on watchOS, `UIDevice` is not available: take the name from
+`WKInterfaceDevice.currentDevice.name` in `<WatchKit/WatchKit.h>`):
+
+```objc
+#import <UIKit/UIKit.h>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+static NSString *app_key(const std::string &key) {
+  return [[NSString alloc] initWithBytes:key.data() length:key.size() encoding:NSUTF8StringEncoding];
+}
+
+std::vector<std::uint8_t> app_scores_load(std::string key) {
+  NSString *name = app_key(key);
+  NSData *data = name ? [NSUserDefaults.standardUserDefaults dataForKey:name] : nil;
+  auto *bytes = static_cast<const std::uint8_t *>(data.bytes);
+  return std::vector<std::uint8_t>(bytes, bytes + data.length);
+}
+
+bool app_scores_save(std::string key, std::vector<std::uint8_t> bytes) {
+  NSString *name = app_key(key);
+  if (!name) return false;
+  NSData *data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
+  [NSUserDefaults.standardUserDefaults setObject:data forKey:name];
+  return true;
+}
+
+std::string app_device_name() {
+  return UIDevice.currentDevice.name.UTF8String;
+}
+
+extern "C" double app_remote_axis(double axis) {
+  return axis;
+}
+```
+
+Every function the compiled program mentions must be defined, or the link
+fails. That includes a call in a branch that never runs and a function passed
+as a value. A function the plugin maps but the program never mentions needs no
+definition. So when code shared between targets calls a function, define it
+on every target that compiles that code.
+
+Do not define functions a package already declares for its own host, such as
+`gea_three_*` from `@geastack/native-webgl-angle`: the package may define them
+in a later release and the link will then fail with a duplicate symbol. One of
+those has no definition in the package today: `gea_three_gamepad_state`,
+behind `nativeGamepadState` (as of `@geastack/native-webgl-angle` 0.1.30). An
+app that calls `nativeGamepadState` must define it, and should check each
+release of that package for a definition of its own.

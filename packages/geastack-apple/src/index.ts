@@ -2332,6 +2332,10 @@ export function generateAppleRuntimeModules(sdk: AppleSdkDefinition): Record<str
 }
 
 export function generateAppleBridgeMetadata(sdk: AppleSdkDefinition): AppleBridgeMetadata {
+  // Core filters AppKit for "ios", but older drivers pass the complete
+  // fixture through for "tvos". Keep class shells for cross-framework types
+  // without publishing AppKit members to the UIKit bridge.
+  const tvOS = sdk === appleSdkFixture && typeof process !== 'undefined' && process.env.GEA_APPLE_UIKIT_PLATFORM === 'tvos'
   const metadata: AppleBridgeMetadata = {
     frameworks: sdk.frameworks.map((framework) => ({
       name: framework.name,
@@ -2342,7 +2346,16 @@ export function generateAppleBridgeMetadata(sdk: AppleSdkDefinition): AppleBridg
     classes: {},
     structs: {},
   }
-  for (const framework of sdk.frameworks) {
+  for (const source of sdk.frameworks) {
+    const framework: AppleFrameworkDefinition =
+      tvOS && source.name === 'AppKit'
+        ? {
+            ...source,
+            constants: [],
+            functions: [],
+            classes: source.classes?.map((cls) => ({ ...cls, constructors: [], methods: [], properties: [] }))
+          }
+        : source
     for (const constant of framework.constants ?? []) {
       const key = qualifiedName(framework.name, constant.name)
       metadata.constants[key] = {
@@ -2719,7 +2732,11 @@ function appendFoundationStringConversions(lines: string[], metadata: AppleBridg
   lines.push('#if __has_include(<Foundation/Foundation.h>)')
   lines.push('namespace gea::apple::Foundation {')
   lines.push('NSString *toNSString(const std::string &value) {')
-  lines.push('  return [NSString stringWithUTF8String:value.c_str()];')
+  // Text that is not UTF-8 all through still makes a string: nil here
+  // crashes whoever is handed it.
+  lines.push('  NSString *text = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];')
+  lines.push('  if (!text) text = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSISOLatin1StringEncoding];')
+  lines.push('  return text ?: @"";')
   lines.push('}')
   lines.push('std::string fromNSString(NSString *value) {')
   lines.push('  if (!value) return {};')
