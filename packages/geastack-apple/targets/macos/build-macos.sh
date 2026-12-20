@@ -1934,7 +1934,7 @@ timing_mark compile
 # AVFoundation is unconditional: targets/shared/apple_audio.mm (the real audio
 # backend, oscillators + file/PCM playback) is built into every macOS app, not
 # just apple-native ones.
-LINK_FRAMEWORKS=(-framework GameController -framework Cocoa -framework QuartzCore -framework CoreText -framework IOKit -framework ImageIO -framework CoreGraphics -framework SystemConfiguration -framework AVFoundation)
+LINK_FRAMEWORKS=(-framework GameController -framework Cocoa -framework QuartzCore -framework CoreText -framework IOKit -framework ImageIO -framework CoreGraphics -framework SystemConfiguration -framework AVFoundation -framework IOSurface)
 if [[ "${GEA_NATIVE_DEBUGGER:-0}" == "1" ]]; then
   LINK_FRAMEWORKS+=(-framework JavaScriptCore)
 fi

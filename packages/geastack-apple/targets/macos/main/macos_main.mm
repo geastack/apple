@@ -883,8 +883,27 @@ static void startStallWatchdog()
 	// app wants different sizing it puts a sized child inside the root.
 	gea::embedded::ui::NodeHandle(root).style().width(w);
 	gea::embedded::ui::NodeHandle(root).style().height(h);
-	tree.computeLayout(root, w, h);
-	gea::macos::MacosRenderer::instance().sync(self.rootView, root);
+	// Lay out and sync only when the tree changed beyond canvas pixels, the
+	// window resized or the root changed. A canvas repainting every frame (a
+	// live plot) then redraws its own view: laying out and walking the whole
+	// tree each frame kept the main thread busy enough that clicks lagged.
+	static std::vector<int> changedNodes, redrawnCanvases;
+	static NSSize lastSyncSize = NSZeroSize;
+	static int lastSyncRoot = -1;
+	auto &renderer = gea::macos::MacosRenderer::instance();
+	bool fullSync = !tree.takeMainSyncChanges(changedNodes, redrawnCanvases) || root != lastSyncRoot ||
+	                !NSEqualSizes(size, lastSyncSize);
+	if (!fullSync && !changedNodes.empty()) {
+		tree.computeLayout(root, w, h);
+		renderer.syncChanged(self.rootView, root, changedNodes);
+	}
+	if (!fullSync && !renderer.redrawCanvases(redrawnCanvases)) fullSync = true;
+	if (fullSync) {
+		lastSyncRoot = root;
+		lastSyncSize = size;
+		tree.computeLayout(root, w, h);
+		renderer.sync(self.rootView, root);
+	}
 	}
 
 
@@ -1111,6 +1130,28 @@ static void startStallWatchdog()
      replayLog(@{@"dumpLayout":step[@"label"] ?: @"", @"nodes":nodes, @"at":at,
       @"window":@[@(content.width),@(content.height)], @"root":@[@(rootSize.width),@(rootSize.height)],
       @"mount":@[@(gea::embedded::ui::Document::preferredMountWidth()),@(gea::embedded::ui::Document::preferredMountHeight())]});
+    } else if ([step[@"kind"] isEqual:@"nsMouse"]) {
+     // A real AppKit mouse event (down/drag/up) sent through the window, so it
+     // takes the same path as a hand on the mouse, modifiers included.
+     NSEventModifierFlags flags=0;
+     for (NSString *name in [(NSString *)(step[@"modifiers"] ?: @"") componentsSeparatedByString:@"+"]) {
+      if ([name isEqual:@"cmd"]) flags|=NSEventModifierFlagCommand;
+      else if ([name isEqual:@"shift"]) flags|=NSEventModifierFlagShift;
+      else if ([name isEqual:@"alt"]) flags|=NSEventModifierFlagOption;
+      else if ([name isEqual:@"ctrl"]) flags|=NSEventModifierFlagControl;
+     }
+     NSString *phase=step[@"phase"] ?: @"down";
+     const NSEventType type=[phase isEqual:@"down"] ? NSEventTypeLeftMouseDown : [phase isEqual:@"up"] ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
+     const NSPoint inWindow=[self.rootView convertPoint:NSMakePoint([step[@"x"] doubleValue],self.rootView.bounds.size.height-[step[@"y"] doubleValue]) toView:nil];
+     // Holding a modifier key reaches AppKit as a flags-changed event before
+     // the press, as from a real keyboard; gesture recognizers track it from there.
+     if ([phase isEqual:@"down"] && flags) {
+      NSEvent *keys=[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:inWindow modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:55];
+      [NSApp sendEvent:keys];
+     }
+     NSEvent *ev=[NSEvent mouseEventWithType:type location:inWindow modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:type==NSEventTypeLeftMouseUp?0.0f:1.0f];
+     [NSApp sendEvent:ev];
+     replayLog(@{@"nsMouse":phase});
     } else if ([step[@"kind"] isEqual:@"scrollBy"]) {
      // Scrolls the scroll view under (x,y) by `dy` points (positive = down),
      // as a finished scroll gesture leaves it: for checking layout and drawing
@@ -1186,10 +1227,22 @@ static void startStallWatchdog()
      }
      if (field<0 || gea_macos_fire_input_for_node(field,[step[@"text"] UTF8String])<0) replayFail([NSString stringWithFormat:@"No text field in window %@",step[@"window"]]);
     } else if (NSString *text = step[@"text"]) {
-     const int inputRoot = geaCustomInputRoot();
-     if (inputRoot < 0) replayFail(@"No Gea input root");
-     tree.setAttribute(inputRoot,"value",text.UTF8String);
-     PointerEvent event; event.type=PointerEventType::Input; event.targetId=inputRoot; tree.dispatchEvent(event);
+     // `input` names a class: the first <input>/<textarea> carrying it takes the
+     // text through its onInput, as typing into it would.
+     if (NSString *cls = step[@"input"]) {
+      int field=-1;
+      for (int i=0;i<tree.nodeCount() && field<0;++i) {
+       const char *tag=tree.tagName(i);
+       if (tag && (std::strcmp(tag,"input")==0 || std::strcmp(tag,"textarea")==0) && tree.className(i).find(cls.UTF8String)!=std::string::npos) field=i;
+      }
+      if (field<0 || gea_macos_fire_input_for_node(field,text.UTF8String)<0) replayFail([NSString stringWithFormat:@"No input with class %@",cls]);
+      replayLog(@{@"typed":cls});
+     } else {
+      const int inputRoot = geaCustomInputRoot();
+      if (inputRoot < 0) replayFail(@"No Gea input root");
+      tree.setAttribute(inputRoot,"value",text.UTF8String);
+      PointerEvent event; event.type=PointerEventType::Input; event.targetId=inputRoot; tree.dispatchEvent(event);
+     }
     } else if (stepWindowNode >= 0) {
      // A click in a `<window>`, at (x,y) from its content area's top left:
      // the view under the point names the target, as a real click's does.

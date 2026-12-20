@@ -16,6 +16,7 @@
 #include "font_registry.h"
 #include "image_bridge.h"
 #include "press_bridge.h"
+#include "pointer_modifiers.h"
 
 #include "ui/tree_internal.h"
 #include "ui/internal.h"
@@ -595,6 +596,9 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
 		ev.buttons = activeTouch ? 1u : 0u;
 		ev.targetId = nodeId;
 		ev.pointerId = 1;
+        // The recognizer tracks the keys held through the press; the event
+        // AppKit is handling when it fires is not always the mouse event.
+        gea::macos::applyPointerModifiers(ev, gr.modifierFlags);
 		ev.x = px;
 		ev.y = py;
 		ev.clientX = px;
@@ -711,6 +715,7 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
 		ev.pointerId = 1;
 		ev.x = ev.clientX = ev.pageX = ev.screenX = x;
 		ev.y = ev.clientY = ev.pageY = ev.screenY = y;
+		gea::macos::applyPointerModifiers(ev);
 		tree.dispatchEvent(ev);
 	};
 	switch (gr.state) {
@@ -764,10 +769,6 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
 		    [v isKindOfClass:[NSSwitch class]] || [v isKindOfClass:[NSStepper class]]) return NO;
 		if ([v isKindOfClass:[NSTextView class]]) return NO;
 		if ([v isKindOfClass:[NSTextField class]] && (((NSTextField *)v).isEditable || ((NSTextField *)v).isSelectable)) return NO;
-		// Canvas views dispatch their own coordinate-carrying touch events
-		// (mouseDown/Dragged/Up in GeaCanvasView) — recognizing here too would
-		// double-fire the press.
-		if ([v isKindOfClass:[GeaCanvasView class]]) return NO;
 		// A scroll container's scroller tracks its own knob drag; recognizing
 		// the press here took the whole drag and the knob never moved.
 		if ([v isKindOfClass:[NSScroller class]]) return NO;
@@ -3592,7 +3593,21 @@ void syncRecursive(int nodeId, NSView *parent, int parentAbsX, int parentAbsY, i
 	// attributed string. Detect that shape and short-circuit per-child
 	// recursion in favour of one composite NSTextField on this view.
 	if (node.type == NodeType::View && nodeIsInlineComposable(nodeId)) {
-		if (!unchanged) renderInlineComposition(nodeId, view, parentAbsX, parentAbsY, parentHeight, unseen);
+		if (!unchanged) {
+			renderInlineComposition(nodeId, view, parentAbsX, parentAbsY, parentHeight, unseen);
+		} else {
+			// Its runs keep their views: keep them out of the stale sweep.
+			for (int id = node.first_child; id >= 0;) {
+				[unseen removeObject:@(id)];
+				if (tree.node(id).first_child >= 0) {
+					id = tree.node(id).first_child;
+					continue;
+				}
+				while (id != nodeId && tree.node(id).next_sibling < 0) id = tree.node(id).parent;
+				if (id == nodeId) break;
+				id = tree.node(id).next_sibling;
+			}
+		}
 		return;
 	}
 
@@ -3898,6 +3913,33 @@ void ensureRootClickBridge(NSView *parentForRoot, int originX, int originY)
 }
 }  // namespace
 
+void MacosRenderer::syncChanged(NSView *parentForRoot, int rootNodeId, const std::vector<int> &changed)
+{
+	using namespace gea::embedded::ui;
+	Tree &tree = Tree::instance();
+	const int nodeCount = tree.nodeCount();
+	// Each change restyles the nearest node that renders its subtree as one
+	// (syncWindowChanges' rule): a button draws its label, a select its
+	// options, a textarea its text and an inline paragraph its runs.
+	std::vector<char> marked(static_cast<size_t>(nodeCount), 0);
+	for (const int node : changed) {
+		if (node < 0 || node >= nodeCount) continue;
+		int anchor = node;
+		for (int id = node, left = nodeCount; left > 0 && id >= 0 && id < nodeCount; --left, id = tree.node(id).parent) {
+			const Node &n = tree.node(id);
+			if (isDetachedRoot(n) || isStructuralNodeType(n.type)) { anchor = -1; break; }
+			const char *tag = tree.tagName(id);
+			if (n.type == NodeType::Button || (tag && (std::strcmp(tag, "select") == 0 || std::strcmp(tag, "textarea") == 0)) ||
+			    (id != node && n.type == NodeType::View && nodeIsInlineComposable(id)))
+				anchor = id;
+		}
+		if (anchor >= 0) marked[static_cast<size_t>(anchor)] = 1;
+	}
+	g_syncChangedOnly = &marked;
+	sync(parentForRoot, rootNodeId);
+	g_syncChangedOnly = nullptr;
+}
+
 void MacosRenderer::sync(NSView *parentForRoot, int rootNodeId)
 {
 	const GeaSyncDepthScope syncScope;
@@ -3928,6 +3970,16 @@ void MacosRenderer::sync(NSView *parentForRoot, int rootNodeId)
 		[v removeFromSuperview];
 		[nodeIdToView() removeObjectForKey:gone];
 	}
+}
+
+bool MacosRenderer::redrawCanvases(const std::vector<int> &canvasNodeIds)
+{
+	for (int id : canvasNodeIds) {
+		NSView *view = nodeIdToView()[@(id)];
+		if (![view isKindOfClass:[GeaCanvasView class]]) return false;
+		[view setNeedsDisplay:YES];
+	}
+	return true;
 }
 
 void MacosRenderer::syncPanes(NSArray *paneViews, const int *rootNodeIds)
