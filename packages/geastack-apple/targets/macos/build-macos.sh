@@ -405,6 +405,11 @@ INFO_PLIST_APP_DIR="$(resolve_app_dir "$APP_ID")"
 if [[ -n "$INFO_PLIST_APP_DIR" && -f "$INFO_PLIST_APP_DIR/macos.json" ]]; then
   node "$ROOT_DIR/targets/macos/merge-info-plist.mjs" "$INFO_PLIST_TMP" "$INFO_PLIST_APP_DIR/macos.json"
 fi
+# The app's help book (macos.json `helpBook`), named in Info.plist here and
+# packed into Resources after the resource sync below.
+if [[ -n "$INFO_PLIST_APP_DIR" ]]; then
+  node "$ROOT_DIR/targets/macos/help-book.mjs" plist "$INFO_PLIST_TMP" "$INFO_PLIST_APP_DIR"
+fi
 if replace_content_stable "$APP_BUNDLE/Contents/Info.plist" "$INFO_PLIST_TMP"; then
   BUNDLE_CONTENT_CHANGED=1
 fi
@@ -2143,6 +2148,13 @@ else
   [[ -f "$graph" ]] && RESOURCE_SYNC_ARGS+=(--module-graph "$graph")
   RESOURCE_SYNC_RESULT="$(node "$ROOT_DIR/targets/macos/sync-resources.mjs" "${RESOURCE_SYNC_ARGS[@]}")"
   if [[ "$RESOURCE_SYNC_RESULT" == *'changed=1'* ]]; then BUNDLE_CONTENT_CHANGED=1; fi
+fi
+
+# Pack the help book (help-book.mjs) into Resources/<App Name>.help.
+HELP_APP_DIR="$(resolve_app_dir "$APP_ID")"
+if [[ -n "$HELP_APP_DIR" ]]; then
+  HELP_BOOK_RESULT="$(node "$ROOT_DIR/targets/macos/help-book.mjs" bundle "$APP_BUNDLE/Contents/Info.plist" "$HELP_APP_DIR" "$RES_DIR")"
+  if [[ "$HELP_BOOK_RESULT" == *'changed=1'* ]]; then BUNDLE_CONTENT_CHANGED=1; fi
 fi
 
 # Bundle app audio clips (src/sounds/*.{mp3,wav,ogg,m4a}) into Resources/Sounds
