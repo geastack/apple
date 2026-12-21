@@ -588,6 +588,7 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
            !gea::framework::identity::current(nodeId,self.pressedBinding->owner))return;
         bool retireDisabled=false;
         if(type!=PointerEventType::PointerCancel && !gea::macos::controlAdmitted(nodeId,self.pressedBinding->owner)) {
+          if(type==PointerEventType::DblClick) return;
           if(type==PointerEventType::TouchStart || type==PointerEventType::Click) {
             self.pressedNodeId=-1;self.pressedBinding=nil;return;
           }
@@ -601,7 +602,7 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
         gea::macos::applyPointerModifiers(ev, gr.modifierFlags);
 		// (the buttons as TouchRuntime's dispatchPointer gives them: a handler
 		// that reads `buttons` sees the press on a view as it does on a canvas)
-		ev.button = (type == PointerEventType::TouchStart || type == PointerEventType::TouchEnd || type == PointerEventType::Click) ? 0 : -1;
+		ev.button = (type == PointerEventType::TouchStart || type == PointerEventType::TouchEnd || type == PointerEventType::Click || type == PointerEventType::DblClick) ? 0 : -1;
 		ev.buttons = activeTouch ? 1u : 0u;
 		ev.targetId = nodeId;
 		ev.pointerId = 1;
@@ -684,6 +685,25 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
         try {
           fireEvent(nodeId, gr.state==NSGestureRecognizerStateEnded?PointerEventType::TouchEnd:PointerEventType::PointerCancel, self.lastX, self.lastY, false);
           if (self.pressedBinding==terminalBinding && gr.state == NSGestureRecognizerStateEnded && !self.dragged) fireEvent(nodeId, PointerEventType::Click, self.lastX, self.lastY, false);
+          // A second still release on the same element within the system's
+          // double-click interval is a dblclick, as in a browser (where a
+          // pointerdown preventDefault, a knob starting its drag, does not stop it).
+          if (self.pressedBinding==terminalBinding && gr.state == NSGestureRecognizerStateEnded && !self.dragged && nodeId >= 0) {
+            static int firstClickNode = -1;
+            static int firstClickX = 0, firstClickY = 0;
+            static NSTimeInterval firstClickAt = 0;
+            const NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (firstClickNode == nodeId && now - firstClickAt <= NSEvent.doubleClickInterval &&
+                std::abs(self.lastX - firstClickX) <= 8 && std::abs(self.lastY - firstClickY) <= 8) {
+              firstClickNode = -1;
+              fireEvent(nodeId, PointerEventType::DblClick, self.lastX, self.lastY, false);
+            } else {
+              firstClickNode = nodeId;
+              firstClickX = self.lastX;
+              firstClickY = self.lastY;
+              firstClickAt = now;
+            }
+          }
         } catch (...) {
           closeTerminal();
           throw;
