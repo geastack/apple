@@ -22,6 +22,12 @@
 #include "ui/internal.h"
 #include "ui/node_model.h"
 #include "ui/style_values.h"
+#include "ui/css_atom.h"
+#import <ImageIO/ImageIO.h>
+#include "ui/svg_element.h"
+#if GEA_UI_SVG
+#include "ui/svg_geometry.h"
+#endif
 
 #include "events.h"
 
@@ -590,15 +596,15 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
         gea::macos::publishControlEventBounds(nodeId);
         PointerEvent ev;
         ev.type = type;
+        // The recognizer tracks the keys held through the press; the event
+        // AppKit is handling when it fires is not always the mouse event.
+        gea::macos::applyPointerModifiers(ev, gr.modifierFlags);
 		// (the buttons as TouchRuntime's dispatchPointer gives them: a handler
 		// that reads `buttons` sees the press on a view as it does on a canvas)
 		ev.button = (type == PointerEventType::TouchStart || type == PointerEventType::TouchEnd || type == PointerEventType::Click) ? 0 : -1;
 		ev.buttons = activeTouch ? 1u : 0u;
 		ev.targetId = nodeId;
 		ev.pointerId = 1;
-        // The recognizer tracks the keys held through the press; the event
-        // AppKit is handling when it fires is not always the mouse event.
-        gea::macos::applyPointerModifiers(ev, gr.modifierFlags);
 		ev.x = px;
 		ev.y = py;
 		ev.clientX = px;
@@ -709,13 +715,13 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
 		if (nodeId < 0 || nodeId >= tree.nodeCount()) return;
 		PointerEvent ev;
 		ev.type = type;
+		gea::macos::applyPointerModifiers(ev);
 		ev.button = type == PointerEventType::TouchMove ? -1 : 2;
 		ev.buttons = held ? 2u : 0u;
 		ev.targetId = nodeId;
 		ev.pointerId = 1;
 		ev.x = ev.clientX = ev.pageX = ev.screenX = x;
 		ev.y = ev.clientY = ev.pageY = ev.screenY = y;
-		gea::macos::applyPointerModifiers(ev);
 		tree.dispatchEvent(ev);
 	};
 	switch (gr.state) {
@@ -1971,71 +1977,262 @@ void applyFilterBlur(NSView *view, const gea::embedded::ui::Node &node)
 // Measured against the CSS model (sigma = blur/2, alpha, offset) on a
 // `inset 0 8px 26px rgba(0,0,0,0.75)` probe: the rendered edge profile matched
 // 255*(1 - a*Phi((offset-d)/sigma)) to within 3/255 at every depth d.
+char kLinearGradientKey;      // CAGradientLayer showing CSS linear-gradient(...)
+char kOutsetShadowLayersKey;  // NSMutableArray<CAShapeLayer *>, one per outset layer, CSS order
+char kInsetShadowLayersKey;   // NSMutableArray<CAShapeLayer *>, one per inset layer, CSS order
+
+struct BoxShadowSpec {
+	CGFloat offsetX;
+	CGFloat offsetY;
+	CGFloat blur;
+	CGFloat spread;
+	gea::embedded::ui::style_color_t color;
+	uint8_t alpha;
+};
+
+CAShapeLayer *newBoxShadowLayer()
+{
+	NSDictionary *noActions = @{
+		@"path" : [NSNull null],
+		@"bounds" : [NSNull null],
+		@"position" : [NSNull null],
+		@"frame" : [NSNull null],
+		@"shadowPath" : [NSNull null],
+		@"shadowColor" : [NSNull null],
+		@"shadowOpacity" : [NSNull null],
+		@"shadowRadius" : [NSNull null],
+		@"shadowOffset" : [NSNull null],
+		@"hidden" : [NSNull null],
+	};
+	CAShapeLayer *layer = [CAShapeLayer layer];
+	layer.actions = noActions;
+	layer.fillColor = nil;
+	layer.strokeColor = nil;
+	CAShapeLayer *clip = [CAShapeLayer layer];
+	clip.actions = noActions;
+	clip.fillColor = CGColorGetConstantColor(kCGColorBlack);
+	layer.mask = clip;
+	return layer;
+}
+
+// Returns `count` shadow layers for `key`, recreating the set when the count
+// changed or a layer was detached; `reinsert` says the caller must place them.
+NSMutableArray<CAShapeLayer *> *syncBoxShadowLayers(NSView *view, const void *key, NSUInteger count, bool &reinsert)
+{
+	NSMutableArray<CAShapeLayer *> *layers = objc_getAssociatedObject(view, key);
+	reinsert = false;
+	bool attached = layers.count == count;
+	for (CAShapeLayer *layer in layers)
+		if (layer.superlayer != view.layer) attached = false;
+	if (attached) return layers;
+	for (CAShapeLayer *layer in layers) [layer removeFromSuperlayer];
+	if (count == 0) {
+		objc_setAssociatedObject(view, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		return nil;
+	}
+	if (layers.count != count) {
+		layers = [NSMutableArray arrayWithCapacity:count];
+		for (NSUInteger i = 0; i < count; ++i) [layers addObject:newBoxShadowLayer()];
+		objc_setAssociatedObject(view, key, layers, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	reinsert = true;
+	return layers;
+}
+
+void setBoxShadowAppearance(CAShapeLayer *layer, const BoxShadowSpec &spec)
+{
+	CGColorRef color = createStyleCGColor(spec.color, 255);
+	if (!layer.shadowColor || !CGColorEqualToColor(layer.shadowColor, color)) layer.shadowColor = color;
+	CGColorRelease(color);
+	// CSS blur-radius is twice the Gaussian sigma; CALayer.shadowRadius is the sigma.
+	layer.shadowRadius = spec.blur * 0.5;
+	layer.shadowOpacity = spec.alpha / 255.0f;
+}
+
+// box-shadow, every layer. The engine keeps the first outset and first inset
+// layer in RareStyle's primary slots and the rest in extra_box_shadows, in
+// authored order; CSS paints the first layer of each kind on top.
+//
+// Outset: CALayer gives a layer one shadow, so each outset layer is its own
+// content-less sublayer whose shadowPath is the box grown by the spread, masked
+// to everything OUTSIDE the border box (CSS never paints an outset shadow under
+// the element). They sit at the bottom of the view's sublayers.
+//
+// Inset: CALayer's shadow casts OUTWARD from the layer's silhouette, so it
+// cannot draw an inset shadow directly. The construction: a layer with no
+// content at all whose shadowPath is (a rect well outside the box) MINUS (the
+// box's own shape, moved by the offset and shrunk by the spread) — a ring whose
+// shadow therefore falls INWARD — masked to the element's rounded shape.
+// shadowPath makes the shadow independent of the layer's (empty) contents, so
+// nothing is painted; the subtraction is by opposite winding, see below.
+//
+// Measured against the CSS model (sigma = blur/2, alpha, offset) on a
+// `inset 0 8px 26px rgba(0,0,0,0.75)` probe: the rendered edge profile matched
+// 255*(1 - a*Phi((offset-d)/sigma)) to within 3/255 at every depth d.
 void applyBoxShadow(NSView *view, const gea::embedded::ui::Node &node, CGFloat w, CGFloat h)
 {
 	const auto &rare = gea::embedded::ui::rstyle(node.style);
-	if (!rare.box_shadow_inset || rare.box_shadow_alpha == 0 || w <= 0 || h <= 0) {
-		dropShapeLayer(view, &kInsetShadowKey);
-		return;
-	}
-
-	const CGFloat blur = std::max(0, static_cast<int>(rare.box_shadow_blur_radius));
-	const CGFloat spread = static_cast<CGFloat>(rare.box_shadow_spread);
-	const CGFloat offsetX = static_cast<CGFloat>(rare.box_shadow_offset_x);
-	const CGFloat offsetY = static_cast<CGFloat>(rare.box_shadow_offset_y);
 	const CGRect bounds = CGRectMake(0, 0, w, h);
 	const bool flipped = view.isFlipped;
+	const bool hasArea = w > 0 && h > 0;
 
-	CAShapeLayer *shadow = cachedShapeLayer(view, &kInsetShadowKey);
-	// Above the background (which lives on view.layer itself), below the
-	// children — the CSS paint order for an inset shadow.
-	if (shadow.superlayer != view.layer) [view.layer insertSublayer:shadow atIndex:0];
-	shadow.frame = bounds;
-	shadow.masksToBounds = YES;
-	shadow.fillColor = nil;
-	shadow.strokeColor = nil;
+	BoxShadowSpec outsets[1 + gea::embedded::ui::kExtraBoxShadowLayers];
+	BoxShadowSpec insets[1 + gea::embedded::ui::kExtraBoxShadowLayers];
+	NSUInteger outsetCount = 0;
+	NSUInteger insetCount = 0;
+	if (hasArea && rare.outset_shadow_alpha > 0) {
+		outsets[outsetCount++] = {static_cast<CGFloat>(rare.outset_shadow_offset_x), static_cast<CGFloat>(rare.outset_shadow_offset_y),
+		                          static_cast<CGFloat>(std::max<int>(0, rare.outset_shadow_blur_radius)), static_cast<CGFloat>(rare.outset_shadow_spread),
+		                          rare.outset_shadow_color, rare.outset_shadow_alpha};
+	}
+	if (hasArea && rare.box_shadow_inset && rare.box_shadow_alpha > 0) {
+		insets[insetCount++] = {static_cast<CGFloat>(rare.box_shadow_offset_x), static_cast<CGFloat>(rare.box_shadow_offset_y),
+		                        static_cast<CGFloat>(std::max<int>(0, rare.box_shadow_blur_radius)), static_cast<CGFloat>(rare.box_shadow_spread),
+		                        rare.box_shadow_color, rare.box_shadow_alpha};
+	}
+	for (int i = 0; hasArea && i < gea::embedded::ui::kExtraBoxShadowLayers; ++i) {
+		const auto &layer = rare.extra_box_shadows[i];
+		if (layer.alpha == 0) break;
+		const BoxShadowSpec spec = {static_cast<CGFloat>(layer.offset_x), static_cast<CGFloat>(layer.offset_y),
+		                            static_cast<CGFloat>(std::max<int>(0, layer.blur_radius)), static_cast<CGFloat>(layer.spread),
+		                            layer.color, layer.alpha};
+		if (layer.inset) insets[insetCount++] = spec;
+		else outsets[outsetCount++] = spec;
+	}
+
+	// Shadows now live on sublayers; clear anything an older build put on the
+	// view's own layer, and the old single inset layer.
+	if (view.layer.shadowOpacity != 0.0f) {
+		view.layer.shadowOpacity = 0.0f;
+		view.layer.shadowPath = NULL;
+	}
+	dropShapeLayer(view, &kInsetShadowKey);
 
 	const ResolvedRadii radii = resolveRadii(node, w, h);
-	// The shadow-casting hole: the padding box shrunk by the spread and moved by
-	// the CSS offset. AppKit's y grows upward on an unflipped view, so a
-	// positive CSS offsetY (downward) is a negative dy here.
-	const CGFloat dy = flipped ? offsetY : -offsetY;
-	CGRect hole = CGRectInset(bounds, spread, spread);
-	hole = CGRectOffset(hole, offsetX, dy);
-	CGFloat rx[4];
-	CGFloat ry[4];
-	for (int i = 0; i < 4; ++i) {
-		rx[i] = std::max<CGFloat>(0, radii.rx[i] - spread);
-		ry[i] = std::max<CGFloat>(0, radii.ry[i] - spread);
+
+	// 1. Outset drop shadows / glows.
+	bool reinsert = false;
+	NSMutableArray<CAShapeLayer *> *outsetLayers = syncBoxShadowLayers(view, &kOutsetShadowLayersKey, outsetCount, reinsert);
+	if (reinsert) {
+		// Inserting each at the bottom leaves the first CSS layer on top.
+		for (CAShapeLayer *layer in outsetLayers) [view.layer insertSublayer:layer atIndex:0];
 	}
-	const CGFloat margin = blur * 3 + std::fabs(offsetX) + std::fabs(offsetY) + std::fabs(spread) + 8;
-	// CALayer fills shadowPath with the NON-ZERO winding rule, so the hole only
-	// survives if it winds opposite to the outer rect. createRoundedRectPath
-	// runs counter-clockwise, so the outer rect is emitted clockwise by hand —
-	// CGPathAddRect would wind the same way and blanket the whole view in
-	// shadow (measured: a 0.75-alpha inset shadow flooded the entire element).
-	const CGRect outer = CGRectInset(bounds, -margin, -margin);
-	CGMutablePathRef ring = CGPathCreateMutable();
-	CGPathMoveToPoint(ring, NULL, CGRectGetMinX(outer), CGRectGetMinY(outer));
-	CGPathAddLineToPoint(ring, NULL, CGRectGetMinX(outer), CGRectGetMaxY(outer));
-	CGPathAddLineToPoint(ring, NULL, CGRectGetMaxX(outer), CGRectGetMaxY(outer));
-	CGPathAddLineToPoint(ring, NULL, CGRectGetMaxX(outer), CGRectGetMinY(outer));
-	CGPathCloseSubpath(ring);
-	if (hole.size.width > 0 && hole.size.height > 0) {
-		CGPathRef inner = createRoundedRectPath(hole, rx, ry, flipped);
-		CGPathAddPath(ring, NULL, inner);
-		CGPathRelease(inner);
+	if (outsetCount > 0) {
+		// The shadows spread past the box; the view's own clip would cut them.
+		const bool clipsOverflow = node.style.overflow != 0 || node.style.overflow_x != 0 || node.style.overflow_y != 0;
+		if (!clipsOverflow && view.layer.masksToBounds) view.layer.masksToBounds = NO;
 	}
-	shadow.shadowPath = ring;
-	CGPathRelease(ring);
-	CGColorRef color = createStyleCGColor(rare.box_shadow_color, 255);
-	shadow.shadowColor = color;
-	CGColorRelease(color);
-	// CSS blur-radius is twice the Gaussian sigma; CALayer.shadowRadius is the
-	// sigma. Same convention the web platform uses.
-	shadow.shadowRadius = blur * 0.5;
-	shadow.shadowOffset = CGSizeZero;  // already folded into the hole's position
-	shadow.shadowOpacity = rare.box_shadow_alpha / 255.0;
+	for (NSUInteger i = 0; i < outsetCount; ++i) {
+		const BoxShadowSpec &spec = outsets[i];
+		CAShapeLayer *layer = outsetLayers[i];
+		layer.frame = bounds;
+		CGFloat rx[4];
+		CGFloat ry[4];
+		for (int c = 0; c < 4; ++c) {
+			rx[c] = std::max<CGFloat>(0, radii.rx[c] + spec.spread);
+			ry[c] = std::max<CGFloat>(0, radii.ry[c] + spec.spread);
+		}
+		const CGRect shape = CGRectInset(bounds, -spec.spread, -spec.spread);
+		if (shape.size.width <= 0 || shape.size.height <= 0) {
+			layer.shadowOpacity = 0.0f;
+			continue;
+		}
+		CGPathRef shadowPath = createRoundedRectPath(shape, rx, ry, flipped);
+		layer.shadowPath = shadowPath;
+		CGPathRelease(shadowPath);
+		layer.shadowOffset = CGSizeMake(spec.offsetX, flipped ? spec.offsetY : -spec.offsetY);
+		setBoxShadowAppearance(layer, spec);
+		// Mask: a rect covering the whole shadow, minus the border box (even-odd).
+		CAShapeLayer *clip = static_cast<CAShapeLayer *>(layer.mask);
+		const CGFloat reach = spec.blur * 3 + std::fabs(spec.offsetX) + std::fabs(spec.offsetY) + std::fabs(spec.spread) + 8;
+		clip.frame = bounds;
+		CGMutablePathRef outside = CGPathCreateMutable();
+		CGPathAddRect(outside, NULL, CGRectInset(bounds, -reach, -reach));
+		CGPathRef box = createRoundedRectPath(bounds, radii.rx, radii.ry, flipped);
+		CGPathAddPath(outside, NULL, box);
+		CGPathRelease(box);
+		clip.fillRule = kCAFillRuleEvenOdd;
+		clip.path = outside;
+		CGPathRelease(outside);
+	}
+
+	// 2. Inset shadows / edge highlights, above the background and linear
+	// gradient, below the borders and children.
+	NSMutableArray<CAShapeLayer *> *insetLayers = syncBoxShadowLayers(view, &kInsetShadowLayersKey, insetCount, reinsert);
+	// CSS draws inset shadows inside the PADDING box: the border box minus each
+	// side's border width, corner radii shrunk by the adjacent borders (the
+	// rasterizer's insetShadowClip). Using the border box put a 1px top
+	// highlight under the 1px border, which then painted over it.
+	int border[4];  // top, right, bottom, left
+	for (int side = 0; side < 4; ++side) border[side] = std::max(0, gea::embedded::ui::computedBorderWidth(node.style, side));
+	const CGFloat padW = std::max<CGFloat>(0, w - border[3] - border[1]);
+	const CGFloat padH = std::max<CGFloat>(0, h - border[0] - border[2]);
+	const CGRect padding = CGRectMake(border[3], flipped ? border[0] : border[2], padW, padH);
+	CGFloat padRx[4];
+	CGFloat padRy[4];
+	for (int c = 0; c < 4; ++c) {
+		padRx[c] = std::max<CGFloat>(0, radii.rx[c] - border[(c == 0 || c == 3) ? 3 : 1]);
+		padRy[c] = std::max<CGFloat>(0, radii.ry[c] - border[c < 2 ? 0 : 2]);
+	}
+	if (reinsert) {
+		CALayer *grad = objc_getAssociatedObject(view, &kLinearGradientKey);
+		const bool aboveGrad = grad && grad.superlayer == view.layer;
+		// Each insert lands directly above the anchor, so iterating in CSS order
+		// leaves the first layer on top.
+		for (CAShapeLayer *layer in insetLayers) {
+			if (aboveGrad) [view.layer insertSublayer:layer above:grad];
+			else [view.layer insertSublayer:layer atIndex:static_cast<unsigned>(outsetCount)];
+		}
+	}
+	for (NSUInteger i = 0; i < insetCount; ++i) {
+		const BoxShadowSpec &spec = insets[i];
+		CAShapeLayer *layer = insetLayers[i];
+		layer.frame = bounds;
+		// The ring's shadow also covers the ring itself, i.e. the corners of the
+		// bounds outside a rounded shape, so clip to the element's own shape:
+		// a white inset highlight on a round knob otherwise paints a square.
+		CAShapeLayer *clip = static_cast<CAShapeLayer *>(layer.mask);
+		clip.frame = bounds;
+		clip.fillRule = kCAFillRuleNonZero;
+		CGPathRef clipPath = createRoundedRectPath(padding, padRx, padRy, flipped);
+		clip.path = clipPath;
+		CGPathRelease(clipPath);
+
+		// The shadow-casting hole: the padding box shrunk by the spread and moved
+		// by the CSS offset. AppKit's y grows upward on an unflipped view, so a
+		// positive CSS offsetY (downward) is a negative dy here.
+		const CGFloat dy = flipped ? spec.offsetY : -spec.offsetY;
+		CGRect hole = CGRectInset(padding, spec.spread, spec.spread);
+		hole = CGRectOffset(hole, spec.offsetX, dy);
+		CGFloat rx[4];
+		CGFloat ry[4];
+		for (int c = 0; c < 4; ++c) {
+			rx[c] = std::max<CGFloat>(0, padRx[c] - spec.spread);
+			ry[c] = std::max<CGFloat>(0, padRy[c] - spec.spread);
+		}
+		const CGFloat margin = spec.blur * 3 + std::fabs(spec.offsetX) + std::fabs(spec.offsetY) + std::fabs(spec.spread) + 8;
+		// CALayer fills shadowPath with the NON-ZERO winding rule, so the hole only
+		// survives if it winds opposite to the outer rect. createRoundedRectPath
+		// runs counter-clockwise, so the outer rect is emitted clockwise by hand —
+		// CGPathAddRect would wind the same way and blanket the whole view in
+		// shadow (measured: a 0.75-alpha inset shadow flooded the entire element).
+		const CGRect outer = CGRectInset(bounds, -margin, -margin);
+		CGMutablePathRef ring = CGPathCreateMutable();
+		CGPathMoveToPoint(ring, NULL, CGRectGetMinX(outer), CGRectGetMinY(outer));
+		CGPathAddLineToPoint(ring, NULL, CGRectGetMinX(outer), CGRectGetMaxY(outer));
+		CGPathAddLineToPoint(ring, NULL, CGRectGetMaxX(outer), CGRectGetMaxY(outer));
+		CGPathAddLineToPoint(ring, NULL, CGRectGetMaxX(outer), CGRectGetMinY(outer));
+		CGPathCloseSubpath(ring);
+		if (hole.size.width > 0 && hole.size.height > 0) {
+			CGPathRef inner = createRoundedRectPath(hole, rx, ry, flipped);
+			CGPathAddPath(ring, NULL, inner);
+			CGPathRelease(inner);
+		}
+		layer.shadowPath = ring;
+		CGPathRelease(ring);
+		layer.shadowOffset = CGSizeZero;  // already folded into the hole's position
+		setBoxShadowAppearance(layer, spec);
+	}
 }
 
 // CSS `background-image: radial-gradient(...)`, with `background-size` tiling,
@@ -2052,6 +2249,7 @@ void applyBoxShadow(NSView *view, const gea::embedded::ui::Node &node, CGFloat w
 // rebuilt only when its key (gradient, placement, area, scale) changes.
 char kBackgroundImageKey;     // CALayer showing the composed background image
 char kBackgroundImageTagKey;  // NSString key of what that layer currently shows
+char kSvgContentKey;          // CALayer showing rasterized inline <svg>
 
 void unpackStyleColor(gea::embedded::ui::style_color_t color, uint8_t alpha, CGFloat out[4])
 {
@@ -2128,6 +2326,52 @@ CGImageRef createRadialGradientTile(const gea::embedded::ui::RareStyle &r, int t
 	return image;
 }
 
+// The image a CSS `url(...)` names, decoded once per URL. The build inlines
+// every image a stylesheet references as a data: URL (Vite library mode), so
+// that is the form decoded here, base64 or percent-encoded; any other URL is
+// read as a file relative to the bundle's resources. Nil when the image
+// cannot be read or decoded.
+CGImageRef cssUrlImage(gea::embedded::ui::CssAtomId atom)
+{
+	static NSMutableDictionary<NSNumber *, id> *images = [NSMutableDictionary dictionary];
+	if (atom == gea::embedded::ui::kInvalidCssAtom) return nullptr;
+	if (id cached = images[@(atom)]) return cached == [NSNull null] ? nullptr : (__bridge CGImageRef)cached;
+	NSString *url = [NSString stringWithUTF8String:gea::embedded::ui::cssAtomText(atom)] ?: @"";
+	NSData *data = nil;
+	if ([url.lowercaseString hasPrefix:@"data:"]) {
+		const NSRange comma = [url rangeOfString:@","];
+		if (comma.location != NSNotFound) {
+			NSString *meta = [url substringToIndex:comma.location].lowercaseString;
+			NSString *payload = [url substringFromIndex:comma.location + 1];
+			if ([meta hasSuffix:@";base64"])
+				data = [[NSData alloc] initWithBase64EncodedString:payload.stringByRemovingPercentEncoding ?: payload
+				                                           options:NSDataBase64DecodingIgnoreUnknownCharacters];
+			else
+				data = [payload.stringByRemovingPercentEncoding ?: payload dataUsingEncoding:NSUTF8StringEncoding];
+		}
+	} else {
+		NSString *name = [url componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]].firstObject;
+		NSString *resources = NSBundle.mainBundle.resourcePath;
+		if (name.length && resources) data = [NSData dataWithContentsOfFile:[resources stringByAppendingPathComponent:name]];
+	}
+	CGImageRef image = nullptr;
+	if (data.length) {
+		// ImageIO keeps a bitmap's full pixel size; NSImage covers what it does
+		// not decode (SVG, drawn at its intrinsic size).
+		if (CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, nullptr)) {
+			if (CGImageSourceGetCount(source) > 0) image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+			CFRelease(source);
+		}
+		if (!image) {
+			NSImage *decoded = [[NSImage alloc] initWithData:data];
+			NSRect rect = NSMakeRect(0, 0, decoded.size.width, decoded.size.height);
+			if (CGImageRef drawn = [decoded CGImageForProposedRect:&rect context:nil hints:nil]) image = CGImageRetain(drawn);
+		}
+	}
+	images[@(atom)] = image ? (__bridge_transfer id)image : [NSNull null];
+	return image;
+}
+
 // Tiles are shared across views (a dot field and a chart grid reuse theirs
 // every frame); the key is everything the tile's pixels depend on.
 CGImageRef cachedRadialGradientTile(const gea::embedded::ui::RareStyle &r, int tileW, int tileH, CGFloat scale)
@@ -2151,6 +2395,251 @@ CGImageRef cachedRadialGradientTile(const gea::embedded::ui::RareStyle &r, int t
 	return (__bridge CGImageRef)[tiles objectForKey:key];
 }
 
+void dropLinearGradient(NSView *view)
+{
+	CALayer *layer = objc_getAssociatedObject(view, &kLinearGradientKey);
+	if (!layer) return;
+	[layer removeFromSuperlayer];
+	objc_setAssociatedObject(view, &kLinearGradientKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void applyLinearGradient(NSView *view, const gea::embedded::ui::Node &node, int w, int h)
+{
+	using namespace gea::embedded::ui;
+	if (!node.style.bg_fill || w <= 0 || h <= 0 || [view isKindOfClass:[NSVisualEffectView class]]) {
+		dropLinearGradient(view);
+		return;
+	}
+	const RareStyle &r = rstyle(node.style);
+	CAGradientLayer *grad = objc_getAssociatedObject(view, &kLinearGradientKey);
+	if (!grad) {
+		grad = [CAGradientLayer layer];
+		grad.actions = @{
+			@"bounds" : [NSNull null],
+			@"position" : [NSNull null],
+			@"frame" : [NSNull null],
+			@"colors" : [NSNull null],
+			@"locations" : [NSNull null],
+			@"startPoint" : [NSNull null],
+			@"endPoint" : [NSNull null],
+			@"cornerRadius" : [NSNull null],
+		};
+		objc_setAssociatedObject(view, &kLinearGradientKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	CALayer *fill = objc_getAssociatedObject(view, &kShapeFillKey);
+	const bool fillBelow = fill && fill.superlayer == view.layer;
+	NSArray<CALayer *> *sublayers = view.layer.sublayers;
+	const NSUInteger want = fillBelow ? [sublayers indexOfObject:fill] + 1 : 0;
+	if (grad.superlayer != view.layer || want >= sublayers.count || sublayers[want] != grad) {
+		[grad removeFromSuperlayer];
+		if (fillBelow) [view.layer insertSublayer:grad above:fill];
+		else [view.layer insertSublayer:grad atIndex:0];
+	}
+	const CGRect frame = CGRectMake(0, 0, w, h);
+	if (!CGRectEqualToRect(grad.frame, frame)) grad.frame = frame;
+	const CGFloat cornerRadius = view.layer.cornerRadius;
+	if (grad.cornerRadius != cornerRadius) grad.cornerRadius = cornerRadius;
+	if (!grad.masksToBounds) grad.masksToBounds = YES;
+
+	CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGFloat from[4], mid[4], to[4];
+	unpackStyleColor(r.bg_gradient_from_color, r.bg_gradient_from_alpha, from);
+	unpackStyleColor(r.bg_gradient_to_color, r.bg_gradient_to_alpha, to);
+	CGColorRef cFrom = CGColorCreate(srgb, from);
+	CGColorRef cTo = CGColorCreate(srgb, to);
+	const CGFloat toLoc = std::clamp(r.bg_gradient_to_stop / 1000.0, 0.0, 1.0);
+	if (r.bg_gradient_has_mid) {
+		unpackStyleColor(r.bg_gradient_mid_color, r.bg_gradient_mid_alpha, mid);
+		CGColorRef cMid = CGColorCreate(srgb, mid);
+		const CGFloat midLoc = std::clamp(r.bg_gradient_mid_stop / 1000.0, 0.0, toLoc);
+		grad.colors = @[ (__bridge id)cFrom, (__bridge id)cMid, (__bridge id)cTo ];
+		grad.locations = @[ @(0.0), @(midLoc), @(toLoc) ];
+		CGColorRelease(cMid);
+	} else {
+		grad.colors = @[ (__bridge id)cFrom, (__bridge id)cTo ];
+		grad.locations = @[ @(0.0), @(toLoc) ];
+	}
+	CGColorRelease(cFrom);
+	CGColorRelease(cTo);
+	CGColorSpaceRelease(srgb);
+
+	const double rad = (r.bg_gradient_angle / 10.0) * (M_PI / 180.0);
+	const CGFloat dx = static_cast<CGFloat>(std::sin(rad));
+	const CGFloat dyCss = static_cast<CGFloat>(-std::cos(rad));
+	const CGFloat dy = grad.contentsAreFlipped ? dyCss : -dyCss;
+	grad.startPoint = CGPointMake(0.5 - dx * 0.5, 0.5 - dy * 0.5);
+	grad.endPoint = CGPointMake(0.5 + dx * 0.5, 0.5 + dy * 0.5);
+}
+
+#if GEA_UI_SVG
+void dropSvgContent(NSView *view)
+{
+	CALayer *layer = objc_getAssociatedObject(view, &kSvgContentKey);
+	if (!layer) return;
+	[layer removeFromSuperlayer];
+	objc_setAssociatedObject(view, &kSvgContentKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+}  // namespace
+}  // namespace gea::macos
+// Shows a rasterized <svg>. Whether the layer's contents are flipped depends on
+// the layer hierarchy it sits in, which a newly added layer is not part of yet,
+// so the orientation is decided when the layer draws, not when the image is set.
+// Deciding it up front drew every new icon upside down for one frame.
+@interface GeaSvgLayer : CALayer
+@property(nonatomic) CGImageRef image;
+@end
+@implementation GeaSvgLayer
+- (void)setImage:(CGImageRef)image
+{
+	if (image == _image) return;
+	CGImageRetain(image);
+	CGImageRelease(_image);
+	_image = image;
+	[self setNeedsDisplay];
+}
+- (void)dealloc
+{
+	CGImageRelease(_image);
+}
+- (void)drawInContext:(CGContextRef)ctx
+{
+	if (!_image) return;
+	const CGRect bounds = self.bounds;
+	if (self.contentsAreFlipped) {
+		CGContextTranslateCTM(ctx, 0, bounds.size.height);
+		CGContextScaleCTM(ctx, 1, -1);
+	}
+	CGContextDrawImage(ctx, bounds, _image);
+}
+@end
+namespace gea::macos {
+namespace {
+void applySvgContent(NSView *view, const gea::embedded::ui::Node &node, int nodeId, int w, int h)
+{
+	using namespace gea::embedded::ui;
+	if (!svg::isRoot(node) || w <= 0 || h <= 0) {
+		dropSvgContent(view);
+		return;
+	}
+	svg::ensureScene(node);
+	CGFloat scale = view.window.backingScaleFactor;
+	if (scale <= 0) scale = NSScreen.mainScreen.backingScaleFactor;
+	if (scale <= 0) scale = 2;
+
+	const size_t pw = static_cast<size_t>(std::ceil(w * scale));
+	const size_t ph = static_cast<size_t>(std::ceil(h * scale));
+	if (pw == 0 || ph == 0 || pw > 8192 || ph > 8192) {
+		dropSvgContent(view);
+		return;
+	}
+	CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef ctx = CGBitmapContextCreate(nullptr, pw, ph, 8, 0, srgb,
+	                                         static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) | kCGBitmapByteOrder32Big);
+	if (!ctx) { CGColorSpaceRelease(srgb); return; }
+	// Flip to SVG's top-left origin in logical px.
+	CGContextTranslateCTM(ctx, 0, static_cast<CGFloat>(ph));
+	CGContextScaleCTM(ctx, scale, -scale);
+
+	struct DrawCtx { CGContextRef cg; };
+	DrawCtx dctx{ctx};
+	svg::visitScene(nodeId, [](void *user, const svg::ScenePaint &paint) {
+		CGContextRef cg = static_cast<DrawCtx *>(user)->cg;
+		CGFloat rgba[4];
+		unpackStyleColor(paint.color, static_cast<uint8_t>(std::clamp(paint.alpha, 0.0f, 1.0f) * 255.0f + 0.5f), rgba);
+		if (paint.text) {
+			NSString *str = [NSString stringWithUTF8String:paint.text];
+			if (str.length > 0) {
+				NSGraphicsContext *prev = [NSGraphicsContext currentContext];
+				[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:cg flipped:YES]];
+				NSFont *font = [NSFont monospacedSystemFontOfSize:std::max(6, paint.fontSizePx) weight:NSFontWeightMedium];
+				NSColor *color = [NSColor colorWithSRGBRed:rgba[0] green:rgba[1] blue:rgba[2] alpha:rgba[3]];
+				NSDictionary *attrs = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: color };
+				[str drawAtPoint:NSMakePoint(paint.textX, paint.textY) withAttributes:attrs];
+				[NSGraphicsContext setCurrentContext:prev];
+			}
+			return;
+		}
+		if (!paint.geometry || paint.geometry->empty()) return;
+		CGMutablePathRef path = CGPathCreateMutable();
+		for (std::size_t ci = 0; ci < paint.geometry->contours.size(); ++ci) {
+			const auto &c = paint.geometry->contours[ci];
+			if (c.empty()) continue;
+			CGPathMoveToPoint(path, nullptr, c[0].x, c[0].y);
+			for (std::size_t pi = 1; pi < c.size(); ++pi) CGPathAddLineToPoint(path, nullptr, c[pi].x, c[pi].y);
+			if (ci < paint.geometry->closed.size() && paint.geometry->closed[ci]) CGPathCloseSubpath(path);
+		}
+		CGContextAddPath(cg, path);
+		if (!paint.stroke) {
+			CGContextSetRGBFillColor(cg, rgba[0], rgba[1], rgba[2], rgba[3]);
+			if (paint.evenOdd) CGContextEOFillPath(cg);
+			else CGContextFillPath(cg);
+		} else {
+			CGContextSetRGBStrokeColor(cg, rgba[0], rgba[1], rgba[2], rgba[3]);
+			CGContextSetLineWidth(cg, paint.stroke->width);
+			CGLineCap cap = kCGLineCapButt;
+			if (paint.stroke->cap == svg::LineCap::Round) cap = kCGLineCapRound;
+			else if (paint.stroke->cap == svg::LineCap::Square) cap = kCGLineCapSquare;
+			CGContextSetLineCap(cg, cap);
+			CGLineJoin join = kCGLineJoinMiter;
+			if (paint.stroke->join == svg::LineJoin::Round) join = kCGLineJoinRound;
+			else if (paint.stroke->join == svg::LineJoin::Bevel) join = kCGLineJoinBevel;
+			CGContextSetLineJoin(cg, join);
+			CGContextSetMiterLimit(cg, paint.stroke->miterLimit);
+			CGContextStrokePath(cg);
+		}
+		CGPathRelease(path);
+	}, &dctx);
+
+	CGImageRef image = CGBitmapContextCreateImage(ctx);
+	CGContextRelease(ctx);
+	CGColorSpaceRelease(srgb);
+	if (!image) return;
+
+	GeaSvgLayer *layer = objc_getAssociatedObject(view, &kSvgContentKey);
+	if (!layer) {
+		layer = [GeaSvgLayer layer];
+		layer.actions = @{
+			@"contents" : [NSNull null],
+			@"bounds" : [NSNull null],
+			@"position" : [NSNull null],
+			@"frame" : [NSNull null],
+			@"transform" : [NSNull null],
+		};
+		objc_setAssociatedObject(view, &kSvgContentKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	if (layer.superlayer != view.layer) [view.layer addSublayer:layer];
+	const CGRect frame = CGRectMake(0, 0, w, h);
+	if (!CGRectEqualToRect(layer.frame, frame)) layer.frame = frame;
+	if (layer.contentsScale != scale) layer.contentsScale = scale;
+	layer.image = image;
+	CGImageRelease(image);
+}
+#endif
+
+// CSS mix-blend-mode (engine BlendMode order) as the Core Image compositing
+// filter that blends the view's layer with what is already drawn behind it.
+NSString *coreImageBlendFilter(int mode)
+{
+	static NSString *const kFilters[] = {nil, @"CIMultiplyBlendMode", @"CIScreenBlendMode", @"CIOverlayBlendMode",
+	    @"CIDarkenBlendMode", @"CILightenBlendMode", @"CIColorDodgeBlendMode", @"CIColorBurnBlendMode",
+	    @"CIHardLightBlendMode", @"CISoftLightBlendMode", @"CIDifferenceBlendMode", @"CIExclusionBlendMode",
+	    @"CIHueBlendMode", @"CISaturationBlendMode", @"CIColorBlendMode", @"CILuminosityBlendMode", @"CIAdditionCompositing"};
+	return mode > 0 && mode < static_cast<int>(sizeof(kFilters) / sizeof(kFilters[0])) ? kFilters[mode] : nil;
+}
+
+char kBlendModeKey;  // NSNumber: the mix-blend-mode the view's filter was made for
+void applyMixBlendMode(NSView *view, int mode)
+{
+	NSNumber *current = objc_getAssociatedObject(view, &kBlendModeKey);
+	if ((current ? current.intValue : 0) == mode) return;
+	NSString *name = coreImageBlendFilter(mode);
+	CIFilter *filter = name ? [CIFilter filterWithName:name] : nil;
+	view.compositingFilter = filter;
+	view.layer.compositingFilter = filter;
+	objc_setAssociatedObject(view, &kBlendModeKey, mode ? @(mode) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void dropBackgroundImage(NSView *view)
 {
 	CALayer *layer = objc_getAssociatedObject(view, &kBackgroundImageKey);
@@ -2163,14 +2652,18 @@ void applyBackgroundImage(NSView *view, const gea::embedded::ui::Node &node, int
 {
 	using namespace gea::embedded::ui;
 	const RareStyle &r = rstyle(node.style);
-	if (!r.bg_radial_gradient || w <= 0 || h <= 0 || [view isKindOfClass:[NSVisualEffectView class]]) {
+	// The composed layer paints one image layer: the radial gradient, or else
+	// a `url(...)` image. (A node with both shows the gradient only.)
+	const bool radial = r.bg_radial_gradient != 0;
+	CGImageRef urlImage = radial ? nullptr : cssUrlImage(r.bg_url);
+	if ((!radial && !urlImage) || w <= 0 || h <= 0 || [view isKindOfClass:[NSVisualEffectView class]]) {
 		dropBackgroundImage(view);
 		return;
 	}
 	const Tree &tree = Tree::instance();
 	const std::ptrdiff_t index = &node - tree.nodes();
 	const int nodeId = index >= 0 && index < tree.nodeCount() ? static_cast<int>(index) : -1;
-	const int layerIndex = r.bg_radial_gradient_layer;
+	const int layerIndex = radial ? r.bg_radial_gradient_layer : r.bg_url_layer;
 	// Everything below is in CSS px relative to the border box, y downward.
 	const BackgroundPlacement p = StyleValues::backgroundPlacement(node.style, nodeId, layerIndex, 0, 0, w, h);
 	int clipX = 0, clipY = 0, clipW = w, clipH = h;
@@ -2239,7 +2732,8 @@ void applyBackgroundImage(NSView *view, const gea::embedded::ui::Node &node, int
 	if (![layer.contentsGravity isEqualToString:gravity]) layer.contentsGravity = gravity;
 	if (layer.masksToBounds != tiled) layer.masksToBounds = tiled;
 
-	NSString *tag = [NSString stringWithFormat:@"%x/%u>%x/%u|%u-%u|%u|%d,%d,%d,%d|tile %d,%d %dx%d r%d,%d area %d,%d %dx%d|clip %d,%d %dx%d@%.2f",
+	NSString *tag = [NSString stringWithFormat:@"%s%u|%x/%u>%x/%u|%u-%u|%u|%d,%d,%d,%d|tile %d,%d %dx%d r%d,%d area %d,%d %dx%d|clip %d,%d %dx%d@%.2f",
+	    radial ? "radial" : "url", radial ? 0u : static_cast<unsigned>(r.bg_url),
 	    static_cast<unsigned>(r.bg_radial_gradient_from_color), r.bg_radial_gradient_from_alpha,
 	    static_cast<unsigned>(r.bg_radial_gradient_to_color), r.bg_radial_gradient_to_alpha,
 	    r.bg_radial_gradient_from_stop, r.bg_radial_gradient_stop, r.bg_radial_gradient_units,
@@ -2262,7 +2756,7 @@ void applyBackgroundImage(NSView *view, const gea::embedded::ui::Node &node, int
 		return;
 	}
 
-	CGImageRef tile = cachedRadialGradientTile(r, p.width, p.height, scale);
+	CGImageRef tile = radial ? cachedRadialGradientTile(r, p.width, p.height, scale) : urlImage;
 	const size_t pw = static_cast<size_t>(std::ceil(drawW * scale));
 	const size_t ph = static_cast<size_t>(std::ceil(drawH * scale));
 	CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -2275,7 +2769,9 @@ void applyBackgroundImage(NSView *view, const gea::embedded::ui::Node &node, int
 		objc_setAssociatedObject(layer, &kBackgroundImageTagKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 		return;
 	}
-	CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+	// Gradient tiles are drawn at device size; a url() image is scaled to its
+	// background-size, which wants filtering like a browser's.
+	CGContextSetInterpolationQuality(ctx, radial ? kCGInterpolationNone : kCGInterpolationHigh);
 	CGContextScaleCTM(ctx, scale, scale);
 	// CSS coordinates of the painting area: y downward, origin at the clip box.
 	CGContextTranslateCTM(ctx, 0, drawH);
@@ -2374,6 +2870,7 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 
 	const CGFloat alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
 	if (view.alphaValue != alpha) view.alphaValue = alpha;
+	applyMixBlendMode(view, rstyle(node.style).mix_blend_mode);
 	// Visibility preserves the arranged box, but suppresses its native artwork
 	// and hit testing. Gea checkmarks toggle this independently of display.
 	const BOOL hidden = node.style.display == 1 || node.style.visibility != 0;
@@ -2408,8 +2905,14 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 	applyCornerRadius(view, node, w, h, nodeIsBlurred);
 	syncBorderBox(view);
 	applyEdgeBorders(view, node, w, h);
+	applyLinearGradient(view, node, w, h);
 	applyBoxShadow(view, node, w, h);
 	applyBackgroundImage(view, node, w, h);
+#if GEA_UI_SVG
+	const auto &svgTree = gea::embedded::ui::Tree::instance();
+	const std::ptrdiff_t svgIdx = &node - svgTree.nodes();
+	if (svgIdx >= 0 && svgIdx < svgTree.nodeCount()) applySvgContent(view, node, static_cast<int>(svgIdx), w, h);
+#endif
 
 	// Rotation. transform_rotate is stored as TENTHS of degrees (see
 	// style.cpp's numericRotateTenths — `degrees * 10`). CSS rotate is
@@ -2963,11 +3466,34 @@ NSAppearance *buttonAppearanceOverSolidBackground(NSButton *button)
 	return nil;
 }
 
+bool buttonHasRichChildren(const gea::embedded::ui::Tree &tree, const gea::embedded::ui::Node &node)
+{
+	using gea::embedded::ui::NodeType;
+	for (int child = node.first_child; child >= 0; child = tree.node(child).next_sibling) {
+		if (tree.node(child).type != NodeType::Text) return true;
+	}
+	return false;
+}
+
 void applyButtonProps(NSButton *btn, const gea::embedded::ui::Node &node, int nodeId)
 {
 	using namespace gea::embedded::ui;
 	Tree &tree = Tree::instance();
 	btn.enabled = !gea::embedded::ui::selector::disabled(gea::embedded::ui::Tree::instance(), nodeId);
+
+	const bool richChildren = buttonHasRichChildren(tree, node);
+	const bool cssStyled = richChildren || node.style.has_bg || node.style.bg_fill ||
+	                       rstyle(node.style).bg_radial_gradient || node.style.border_width > 0;
+	if (btn.bordered != static_cast<BOOL>(!cssStyled)) btn.bordered = !cssStyled;
+	NSAppearance *appearance = cssStyled ? nil : buttonAppearanceOverSolidBackground(btn);
+	if (btn.appearance != appearance) btn.appearance = appearance;
+
+	if (richChildren) {
+		if (btn.title.length != 0) btn.title = @"";
+		PressBridge *bridge = objc_getAssociatedObject(btn, "gea.press_bridge");
+		if (bridge) bridge.nodeId = nodeId;
+		return;
+	}
 
 	// Native inline content (including a DOM textContent write) lives on
 	// the button itself. JSX can instead supply a label as a Text child.
@@ -2979,40 +3505,6 @@ void applyButtonProps(NSButton *btn, const gea::embedded::ui::Node &node, int no
 			break;
 		}
 	}
-	// Buttons whose label is composed of ELEMENT children (weather's city
-	// chips: <button><span>name</span><span>temp</span></button>) have no
-	// direct Text child, and the renderer deliberately never descends into
-	// buttons — so their title vanished entirely. Collect descendant text in
-	// document order instead, joined with spaces.
-	if (title.length == 0) {
-		NSMutableArray<NSString *> *parts = [NSMutableArray array];
-		std::vector<int> stack;
-		for (int child = node.first_child; child >= 0; child = tree.node(child).next_sibling) stack.push_back(child);
-		std::reverse(stack.begin(), stack.end());
-		while (!stack.empty()) {
-			const int id = stack.back();
-			stack.pop_back();
-			const Node &cn = tree.node(id);
-			if (cn.type == NodeType::Text && !cn.text.empty()) {
-				[parts addObject:displayText(cn)];
-			}
-			std::vector<int> children;
-			for (int child = cn.first_child; child >= 0; child = tree.node(child).next_sibling) children.push_back(child);
-			for (auto it = children.rbegin(); it != children.rend(); ++it) stack.push_back(*it);
-		}
-		title = [parts componentsJoinedByString:@" "];
-	}
-
-	// A CSS background on the button means the app styles the chip itself
-	// (weather's translucent city chips). The default Aqua bezel would paint
-	// opaque white over that background and pin the title to black — go
-	// borderless so applyViewStyle's layer background/corner radius show, and
-	// carry the node's text color/font into an attributed title. Plain
-	// unstyled <button>s keep the native bezel and title exactly as before.
-	const bool cssStyled = node.style.has_bg;
-	if (btn.bordered != static_cast<BOOL>(!cssStyled)) btn.bordered = !cssStyled;
-	NSAppearance *appearance = cssStyled ? nil : buttonAppearanceOverSolidBackground(btn);
-	if (btn.appearance != appearance) btn.appearance = appearance;
 	if (cssStyled) {
 		NSFont *font = gea::macos::fontForId(node.style.font_id, node.style.font_size, node.style.font_weight, node.style.font_stretch);
 		NSColor *color = node.style.text_color != 0 ? gea::macos::nativeToNSColor(node.style.text_color)
@@ -3580,10 +4072,14 @@ void syncRecursive(int nodeId, NSView *parent, int parentAbsX, int parentAbsY, i
 		applyScrollContentSize((NSScrollView *)view, node);
 	}
 
-	// NSButton renders its own title from the Text child we read in
-	// applyButtonProps; materializing the child as an NSTextField on top
-	// would just be a redundant overlay. Skip descending into Buttons.
-	if (node.type == NodeType::Button) return;
+	// Plain text NSButtons render their own title from the Text child we read
+	// in applyButtonProps; materializing that Text child as an NSTextField on
+	// top would be a redundant overlay. Rich buttons (containing <svg>, <span>,
+	// toggle tracks, icons, etc.) descend normally so their subviews render.
+	if (node.type == NodeType::Button && !buttonHasRichChildren(tree, node)) return;
+#if GEA_UI_SVG
+	if (gea::embedded::ui::svg::isRoot(node)) return;
+#endif
 	if ([view isKindOfClass:[GeaPopUp class]]) return;
 
 	// `<textarea>` owns its NSTextView as its only descendant — JSX children
