@@ -74,6 +74,9 @@ static bool geaControlAdmitted(NSView *view,int node) {
 struct GeaFocusLease { __weak NSView* view=nil; gea::embedded::ui::NodeHandle node; };
 static GeaFocusLease geaFocused;
 static gea::embedded::ui::NodeHandle geaPendingFocus;
+// A focus asked for before the node has an AppKit view (focus() or autoFocus
+// in the frame an input mounts): applied by the sync that creates the view.
+static gea::embedded::ui::NodeHandle geaDeferredFocus;
 static bool geaOwnsResponder(NSView*view){if(!view||!view.window)return false;NSResponder*first=view.window.firstResponder;if(first==view)return true;return [view isKindOfClass:NSTextField.class]&&[(NSTextField*)view currentEditor]&&first==[(NSTextField*)view currentEditor];}
 static void geaClearFocusedView(NSView*view,bool descendants=false){
  NSView*focused=geaFocused.view;if(!focused||!(focused==view||(descendants&&[focused isDescendantOf:view])))return;
@@ -4460,6 +4463,29 @@ void MacosRenderer::syncChanged(NSView *parentForRoot, int rootNodeId, const std
 	g_syncChangedOnly = nullptr;
 }
 
+static gea::embedded::ui::NativeFocusResult requestFocusNode(gea::embedded::ui::NodeHandle node,bool focus);
+
+// An input that mounted with `autoFocus` takes focus once its view exists, as
+// one does on the web; so does a focus() that came before the view did.
+static void applyDeferredFocus(NSSet<NSNumber *> *before)
+{
+	using namespace gea::embedded::ui;
+	Tree &tree = Tree::instance();
+	for (NSNumber *key in nodeIdToView()) {
+		if ([before containsObject:key]) continue;
+		const int id = key.intValue;
+		if (id < 0 || id >= tree.nodeCount()) continue;
+		const char *autofocus = tree.getAttribute(id, "autofocus");
+		if (autofocus && *autofocus && std::strcmp(autofocus, "false") != 0) geaDeferredFocus = NodeHandle(id);
+	}
+	if (!geaDeferredFocus.valid()) return;
+	const NodeHandle node = geaDeferredFocus;
+	if (!node.isConnected()) { geaDeferredFocus = {}; return; }
+	if (!nodeIdToView()[@(node.id())]) return;
+	geaDeferredFocus = {};
+	if (requestFocusNode(node, true) == NativeFocusResult::accepted) Tree::instance().setActiveInput(node.id());
+}
+
 void MacosRenderer::sync(NSView *parentForRoot, int rootNodeId)
 {
 	const GeaSyncDepthScope syncScope;
@@ -4482,6 +4508,7 @@ void MacosRenderer::sync(NSView *parentForRoot, int rootNodeId)
 	// Root's parent is the AppKit contentView. The root's own layout.x/y act
 	// as document origin (0,0 for typical apps that fill the window), so we
 	// pass (0, 0) as the parent-absolute-origin baseline.
+	NSSet<NSNumber *> *before = [NSSet setWithArray:[nodeIdToView() allKeys]];
 	syncRecursive(rootNodeId, parentForRoot, 0, 0, parentHeight, unseen);
 
 	for (NSNumber *gone in unseen) {
@@ -4490,6 +4517,7 @@ void MacosRenderer::sync(NSView *parentForRoot, int rootNodeId)
 		[v removeFromSuperview];
 		[nodeIdToView() removeObjectForKey:gone];
 	}
+	applyDeferredFocus(before);
 }
 
 bool MacosRenderer::redrawCanvases(const std::vector<int> &canvasNodeIds)
@@ -4624,13 +4652,17 @@ void nativeRootFocusChanged(NSView*view,bool focused,int node){
  geaFocused.view=view;geaFocused.node=owner;t.setActiveInput(owner.id());
 }
 static gea::embedded::ui::NativeFocusResult requestFocusNode(gea::embedded::ui::NodeHandle node,bool focus){
+ if(focus&&geaDeferredFocus.valid()&&geaDeferredFocus.identity()==node.identity()&&nodeIdToView()[@(node.id())])geaDeferredFocus={};
  using namespace gea::embedded::ui;
  if(![NSThread isMainThread]||!node.valid()||!node.isConnected())return NativeFocusResult::refused;
  // `el.focus()` on a `<window>` brings its window to the front, as
  // window.focus() does in a browser. It never becomes the active input.
  if(Tree::instance().isDetachedRoot(node.id())){if(focus)gea_macos_focus_hosted_window(node.id());return NativeFocusResult::refused;}
  if(!focus){if(!geaFocused.node.valid()||geaFocused.node.identity()!=node.identity())return NativeFocusResult::accepted;NSView*view=geaFocused.view;if(!geaOwnsResponder(view)){geaNativeFocusEnded(view);return NativeFocusResult::accepted;}const BOOL accepted=[view.window makeFirstResponder:nil];if(accepted)geaNativeFocusEnded(view);return accepted?NativeFocusResult::accepted:NativeFocusResult::refused;}
- NSView*view=nodeIdToView()[@(node.id())];if(!view||!geaViewBindingCurrent(view,node.id())||!geaControlAdmitted(view,node.id()))return NativeFocusResult::refused;
+ NSView*view=nodeIdToView()[@(node.id())];
+ // Not drawn yet: the sync that creates its view gives it the focus.
+ if(!view){geaDeferredFocus=node;return NativeFocusResult::unhandled;}
+ if(!geaViewBindingCurrent(view,node.id())||!geaControlAdmitted(view,node.id()))return NativeFocusResult::refused;
  NSView*responder=view;
  if(isScrollView(view)&&objc_getAssociatedObject(view,"gea.text_view"))responder=objc_getAssociatedObject(view,"gea.text_view");
  if(![responder acceptsFirstResponder]){responder=view.superview;while(responder&&!objc_getAssociatedObject(responder,"gea.focus_root_binding"))responder=responder.superview;}
