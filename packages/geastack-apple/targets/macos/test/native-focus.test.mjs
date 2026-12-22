@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync,writeFileSync} from 'node:fs'
 import {runNativeTest} from './native-harness.mjs'
 if(process.platform!=='darwin')process.exit(0)
-// Compile only; this test does not run the built executable.
+// Runs in the hidden test mode: no window is shown and focus is never taken.
 const app=readFileSync(new URL('../main/macos_main.mm',import.meta.url),'utf8')
 const first=app.indexOf('// App-owned controls consume ordinary Gea events.')
 const last=app.indexOf('\n@end\n',app.indexOf('@implementation GeaContentView'))
@@ -71,4 +71,4 @@ int main(){@autoreleasepool{alarm(12);if(!gea::macos::background_test::enabled()
  assert([w makeFirstResponder:nil]);auto plain=d.createElement("input");plain.setAttribute("type","text");plain.style().width(180);plain.style().height(32);root.appendChild(plain);r.sync(host,root.id());assert(activeId(d)==-1&&!editing());
  r.teardown();t.clear();invariant(w);puts("PASS native owned-window responder focus, typed allocation lifetime and no-front guards; local method scope only");return 0;}}
 `
-await runNativeTest('native-focus-event-writer-test',{sources:['macos_renderer.mm','canvas_view.mm','press_bridge.mm','image_bridge.mm','color_convert.mm','font_registry.mm','macos_timers.mm','macos_display.mm','macos_sensors.cpp','macos_memory.cpp'],frameworks:['QuartzCore','CoreImage','GameController','IOSurface'],source,args:[]})
+await runNativeTest('native-focus-event-writer-test',{sources:['macos_renderer.mm','canvas_view.mm','press_bridge.mm','image_bridge.mm','color_convert.mm','font_registry.mm','macos_timers.mm','macos_display.mm','macos_sensors.cpp','macos_memory.cpp'],frameworks:['QuartzCore','CoreImage','GameController','IOSurface'],source,env:{GEA_MACOS_BACKGROUND_TEST:'1',GEA_AUDIO_DISABLED:'1'}})

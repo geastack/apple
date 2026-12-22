@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync,writeFileSync} from 'node:fs'
 import {geaWindowsStub,runNativeTest} from './native-harness.mjs'
 if(process.platform!=='darwin')process.exit(0)
-// Compile only; this test does not run the built executable.
+// Runs in the hidden test mode: no window is shown and focus is never taken.
 const app=readFileSync(new URL('../main/macos_main.mm',import.meta.url),'utf8')
 const first=app.indexOf('// App-owned controls consume ordinary Gea events.')
 const last=app.indexOf('\n@end\n',app.indexOf('@implementation GeaContentView'))
@@ -44,7 +44,7 @@ int main(){@autoreleasepool{
  const pid_t before=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
  const NSPoint pointerBefore=NSEvent.mouseLocation;
  NSApplication*app=NSApplication.sharedApplication;gea::macos::background_test::configure(app);
- NeverFrontWindow*w=[[NeverFrontWindow alloc]initWithContentRect:NSMakeRect(0,0,640,400) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+ NeverFrontWindow*w=[[NeverFrontWindow alloc]initWithContentRect:NSMakeRect(0,0,640,400) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
  w.releasedWhenClosed=NO;
  GeaContentView*view=[[GeaContentView alloc]initWithFrame:NSMakeRect(0,0,640,400)];w.contentView=view;
  auto&tree=gea::embedded::ui::Tree::instance();int root=tree.createView(),node=tree.createButton();tree.setParent(node,root);
@@ -81,5 +81,4 @@ int main(){@autoreleasepool{
 }}
 `
 writeFileSync(new URL('../../../dist/hidden-renderer-layout-source.mm',import.meta.url),source)
-await runNativeTest('hidden-renderer-layout-test',{sources:['macos_renderer.mm','canvas_view.mm','press_bridge.mm','image_bridge.mm','color_convert.mm','font_registry.mm','macos_timers.mm','macos_display.mm','macos_sensors.cpp','macos_memory.cpp'],frameworks:['GameController','QuartzCore','CoreImage'],source,args:[]})
-console.log('Compiled only; the hidden renderer test executable was not run.')
+await runNativeTest('hidden-renderer-layout-test',{sources:['macos_renderer.mm','canvas_view.mm','press_bridge.mm','image_bridge.mm','color_convert.mm','font_registry.mm','macos_timers.mm','macos_display.mm','macos_sensors.cpp','macos_memory.cpp'],frameworks:['GameController','QuartzCore','CoreImage'],source,env:{GEA_MACOS_BACKGROUND_TEST:'1',GEA_AUDIO_DISABLED:'1'}})
