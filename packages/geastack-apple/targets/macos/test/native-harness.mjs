@@ -39,6 +39,14 @@ bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
 }
 `
 
+// For a test that embeds GeaContentView from macos_main.mm. The window registry
+// (macos_windows.mm) is not built there; the view only asks it to drag.
+export const geaWindowsStub = `
+@implementation GeaWindows
++ (BOOL)dragMainWindow:(NSWindow *)window withEvent:(NSEvent *)event root:(int)root { return NO; }
+@end
+`
+
 const cpp = (dir) => readdirSync(`${pkg}/${dir}`).filter((file) => file.endsWith('.cpp')).map((file) => `${pkg}/${dir}/${file}`)
 
 // `test` is the test's source file, or `source` its text. `env` adds variables
@@ -59,6 +67,8 @@ export async function runNativeTest(name, { sources = [], test, source, framewor
   for (let at = 0; at < jobs.length; at += width)
     await Promise.all(jobs.slice(at, at + width).map(([file, object, options]) =>
       run(file.endsWith('.c') ? 'clang' : 'clang++', [...options, '-c', file, '-o', object])))
+  // canvas_view.mm presents through an IOSurface.
+  const linked = ['AppKit', ...(sources.includes('canvas_view.mm') ? ['IOSurface'] : []), ...frameworks]
   const executable = `${dist}/${name}`
   execFileSync('clang++', [
     // -no_deduplicate keeps identical functions at distinct addresses, as the
@@ -66,7 +76,7 @@ export async function runNativeTest(name, { sources = [], test, source, framewor
     ...flags, '-fobjc-arc', '-Wl,-dead_strip', '-Wl,-no_deduplicate',
     ...jobs.map(([, object]) => object),
     ...sources.map((file) => `${main}/${file}`),
-    '-x', 'objective-c++', test ?? '-', ...['AppKit', ...frameworks].flatMap((framework) => ['-framework', framework]), '-o', executable,
+    '-x', 'objective-c++', test ?? '-', ...linked.flatMap((framework) => ['-framework', framework]), '-o', executable,
   ], { input: source, stdio: [source === undefined ? 'ignore' : 'pipe', 'inherit', 'inherit'] })
   // Tests that write snapshots may only write inside the package dist directory.
   const env = { ...process.env, ...extraEnv, GEA_NATIVE_SNAPSHOT_DIR: dist }

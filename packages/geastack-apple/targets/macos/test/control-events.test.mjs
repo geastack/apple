@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { runNativeTest } from './native-harness.mjs'
+import { geaWindowsStub, runNativeTest } from './native-harness.mjs'
 
 if (process.platform !== 'darwin') {
   console.log('SKIP: control events require AppKit')
@@ -24,7 +24,7 @@ const source = `
 #include "ui/tree_internal.h"
 #include <algorithm>
 #include <cstring>
-${app.slice(first, last + 5)}
+${app.slice(first, last + 5)}${geaWindowsStub}
 ${readFileSync(new URL('./control-events.mm', import.meta.url), 'utf8')}
 `
 await runNativeTest('control-events-test', {

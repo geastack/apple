@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {readFileSync,writeFileSync} from 'node:fs'
-import {runNativeTest} from './native-harness.mjs'
+import {geaWindowsStub,runNativeTest} from './native-harness.mjs'
 if(process.platform!=='darwin')process.exit(0)
 // Compile only; this test does not run the built executable.
 const app=readFileSync(new URL('../main/macos_main.mm',import.meta.url),'utf8')
@@ -23,7 +23,7 @@ const source=String.raw`
 #include <cstdio>
 #include <unistd.h>
 namespace gea::macos::thermalright { bool enabled(){return false;} }
-`+app.slice(first,last+5)+String.raw`
+`+app.slice(first,last+5)+geaWindowsStub+String.raw`
 @interface NeverFrontWindow:NSWindow
 @end
 @implementation NeverFrontWindow
