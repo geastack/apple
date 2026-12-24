@@ -221,6 +221,7 @@ static void geaRetireNativeView(NSView *view) {
 	return self;
 }
 
+static inline const char *geaKeyNameForKeyCode(int keyCode); // macos_key_event.h, included below
 static int geaKeyCodeForCommand(SEL sel)
 {
 	// Map AppKit's responder selectors (the field editor calls these on its
@@ -251,6 +252,7 @@ static int geaKeyCodeForCommand(SEL sel)
 	event.type = type;
 	event.targetId = _nodeId;
 	event.keyCode = keyCode;
+	event.key = geaKeyNameForKeyCode(keyCode);
 	tree.dispatchEvent(event);
 }
 

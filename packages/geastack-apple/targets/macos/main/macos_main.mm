@@ -311,7 +311,7 @@ static bool geaOwnsContourPress(int x, int y) {
 }
 - (void)geaSendKey:(int)code {
  gea::framework::events::PointerEvent event;
- event.type=gea::framework::events::PointerEventType::KeyDown;event.keyCode=code;
+ event.type=gea::framework::events::PointerEventType::KeyDown;event.keyCode=code;event.key=geaKeyNameForKeyCode(code);
  [self geaDispatchKey:event];
 }
 - (void)keyDown:(NSEvent *)native {
