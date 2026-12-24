@@ -1,12 +1,10 @@
+#include "ios_root_background.h"
+
 #include "ui/tree_internal.h"
 #include "ui/tree_state.h"
 
 #include <cstdint>
 #include <cstdio>
-
-namespace gea::ios {
-bool mountedRootBackgroundColor(gea::framework::graphics::pixel::native_t *outColor);
-}
 
 namespace gea::framework::app::generated {
 void drainMicrotasks() {}
@@ -29,6 +27,77 @@ bool expect(bool condition, const char *message)
 	if (condition) return true;
 	std::fprintf(stderr, "[test_ios_root_background] %s\n", message);
 	return false;
+}
+
+// The body a JSX app mounts in, a box in it, and a text in the box.
+void mountLayoutTree()
+{
+	auto &state = gea::embedded::ui::treeState();
+	resetTreeState();
+	state.nodeCount = 3;
+	state.mountedRoot = 0;
+	for (int i = 0; i < 3; i++) {
+		state.nodes[i].parent = i - 1;
+		state.nodes[i].first_child = i < 2 ? i + 1 : -1;
+		state.nodes[i].next_sibling = -1;
+		state.nodes[i].style.opacity = 255;
+	}
+	state.nodes[2].type = gea::embedded::ui::NodeType::Text;
+}
+
+int testBackgroundPaint()
+{
+	using gea::framework::graphics::pixel::packNative8;
+	auto &state = gea::embedded::ui::treeState();
+	mountLayoutTree();
+	auto &node = state.nodes[1];
+	const auto grey = packNative8(51, 51, 51, 255);
+	const auto black = packNative8(0, 0, 0, 255);
+
+	node.style.bg_color = grey;
+	node.style.bg_alpha = 255;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "an element without a background should paint none")) return 1;
+	node.style.has_bg = 1;
+	node.style.bg_alpha = 100;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 100 && gea::ios::backgroundPaint(node).color == grey,
+	            "a background should keep its colour and alpha")) return 1;
+
+	// Input::pointerDown on an element that has only an `:active` background.
+	node.style.bg_alpha = 0;
+	node.style.has_active_bg = 1;
+	node.style.active_bg_color = grey;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 255, "a pressed background should be opaque")) return 1;
+	node.style.bg_color = black;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a transparent background should not show before a press")) return 1;
+	node.style.active_bg_color = black;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a black pressed colour should not turn a transparent one black")) return 1;
+
+	node.style.has_active_bg = 0;
+	node.style.bg_color = 0;
+	node.style.bg_fill = 1;
+	// rstyleMut lives in style.cpp, with the rest of the engine: take the pool's
+	// first entry by hand.
+	gea::embedded::ui::rareStylePool().emplace_back();
+	node.style.rare_style = 0;
+	auto &rare = gea::embedded::ui::rareStylePool()[0];
+	rare.bg_gradient_from_color = packNative8(200, 0, 0, 255);
+	rare.bg_gradient_to_color = packNative8(100, 0, 0, 255);
+	auto paint = gea::ios::backgroundPaint(node);
+	if (!expect(paint.alpha == 255 && paint.color == packNative8(150, 0, 0, 255), "a gradient should show as the mix of its colours")) return 1;
+	rare.bg_gradient_to_color = black;
+	rare.bg_gradient_to_alpha = 0;
+	paint = gea::ios::backgroundPaint(node);
+	if (!expect(paint.alpha == 128 && paint.color == packNative8(200, 0, 0, 255), "a stop that fades out should not darken a gradient")) return 1;
+	node.style.bg_alpha = 255;
+	node.style.bg_color = grey;
+	if (!expect(gea::ios::backgroundPaint(node).color == grey, "a colour under a gradient should show")) return 1;
+
+	node.style.bg_alpha = 0;
+	node.style.bg_fill = 0;
+	rare.bg_radial_gradient = 1;
+	rare.bg_radial_gradient_to_color = grey;
+	if (!expect(gea::ios::backgroundPaint(node).color == grey, "a radial gradient should show as its outer colour")) return 1;
+	return 0;
 }
 
 }  // namespace
@@ -65,5 +134,5 @@ int main()
 	color = 0xabcd;
 	if (!expect(!gea::ios::mountedRootBackgroundColor(&color), "root without background should not expose app background")) return 1;
 
-	return 0;
+	return testBackgroundPaint();
 }
