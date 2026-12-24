@@ -149,6 +149,21 @@ reject_source "$ROOT/targets/ios/main/ios_main.mm" \
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "renderer.sync(self.displayView, root)" \
   "iOS app tick should sync UIKit views after running the GEA frame"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "[self.rootView bringSubviewToFront:self.displayView]" \
+  "iOS should show a mounted root's native views over a host extension's surface"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "self.displayOverExtensions ? UIColor.clearColor : color" \
+  "iOS should keep the display view clear over a host extension's surface"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "if (!self.displayOverExtensions) [self.displayView setNeedsDisplay]" \
+  "iOS should not redraw the display view's bitmap while native views cover a host extension"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "gea::ios::interfaceClaimsTouch(" \
+  "iOS should leave touches the interface does not claim to a host extension's view"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "[self syncSafeAreaBackdrop]" \
+  "iOS should continue the interface's background around the safe area over a host extension"
 require_source "$ROOT/targets/ios/main/renderer/view_reconciler.mm" \
   "rgb565ToUIColor(background.color, background.alpha)" \
   "iOS native views should draw a translucent background colour translucent"

@@ -162,14 +162,35 @@ into the bundle) and `tsconfig` (the TypeScript project the compiler reads).
 Native code can own part of the window as a host extension, a rendering
 surface for example, by registering itself through `main/gea_uikit_host.h`.
 
+An app can draw through a host extension and mount a gea root as well: the
+root's interface is then drawn over the extension's surface, which shows
+wherever the interface paints nothing. That is how a three.js game on
+`@geastack/native-webgl-angle` gets its menus and score display from TSX and
+CSS. Give the root no background, or a translucent one to dim the scene; an
+opaque root background covers the surface. While no root is mounted the
+surface has the window to itself, as before. A background, border or text
+colour with alpha (`rgba(...)`) is drawn translucent. Gradients are not drawn:
+a background that is only a gradient shows as one flat colour.
+
+On an iPhone the surface fills the screen and the interface is laid out in the
+safe area; the background colour of the root, and of an overlay as large as the
+root, continues to the screen's edges. An extension whose view takes touches (a
+map, say) gets those that land where the interface neither paints, scrolls nor
+listens for pointers, counting the elements around that point too. Listeners on
+the document or its body do not count, and do not hear a touch the extension
+takes. A view with `userInteractionEnabled` off, as the WebGL surface has, leaves every
+touch to the program.
+
 ### tvOS: reading the Siri Remote
 
 An app that mounts a gea root gets the remote as key events: the arrows,
-Enter for Select, Escape for Back. An app that draws for itself and mounts no
-root (a WebGL game through a host extension) reads it from
-`main/gea_tv_remote.h` instead, once a frame: which buttons are held, how many
-times each went down since it last asked, the touch surface's position, and
-whether the app or tvOS has the Back button. Back belongs to the app at
+Enter for Select, Escape for Back. An app that draws for itself (a WebGL game
+through a host extension) reads it from `main/gea_tv_remote.h`, once a frame;
+one that also mounts a root for its interface gets both, the key events for
+the interface and the header's state for play. The header reports which
+buttons are held, how many times each went down since it last asked, the
+touch surface's position, and whether the app or tvOS has the Back button.
+Back belongs to the app at
 launch; Apple expects Back on an app's first screen to return to the Home
 screen, so give it to tvOS there with `gea_tv_remote_take_back(0)` and take it
 back for play.
