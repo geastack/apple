@@ -90,6 +90,22 @@ the generated `Info.plist`, as with `macos.json`. An app that uses
 }
 ```
 
+## Fonts
+
+A `.ttf` or `.otf` file that an `@font-face` rule names goes into the app
+bundle, and text in that rule's `font-family` is drawn with that file. The
+rule can be in a stylesheet of the app or in one the app imports from a
+package, with a `url()` relative to the stylesheet. A package's stylesheet
+needs a `@geastack/core` newer than 0.1.98: up to that version the framework
+knows only the families of the app's own stylesheets. Name the `.ttf` or `.otf`
+first in `src` and write its path without percent-encoding: the font generator
+of `@geastack/core` reads the first `url()` as it stands, and cannot read a
+`.woff2`. A family is drawn with its own rule's file even when several files
+share one family name inside (a file per weight): give each rule its own
+`font-family`. A variable font is drawn at its normal weight, 400. Font files
+in the app's `assets/fonts` folder are bundled too, and a family no rule
+declares is looked up by name among them and the system's fonts.
+
 ## Local notifications
 
 `LocalNotifications` from `@geastack/core` is backed on iOS (and macOS) by
