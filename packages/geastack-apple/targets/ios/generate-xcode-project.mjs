@@ -218,6 +218,7 @@ const appNativeSources = [...new Map([
 const sources = [
   source(path.join(iosDir, 'main/ios_main.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_root_background.cpp')),
+  source(path.join(iosDir, 'main/ios_touch_claim.cpp')),
   ...rendererSources,
   source(path.join(iosDir, 'main/canvas_view.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/uikit_host.mm'), 'sourcecode.cpp.objcpp'),
