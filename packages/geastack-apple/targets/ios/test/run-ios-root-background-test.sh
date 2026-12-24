@@ -51,6 +51,7 @@ mkdir -p "$BUILD_DIR"
 "$CXX_BIN" -std=c++20 \
   -ffunction-sections -fdata-sections -Wl,-dead_strip -Wl,-no_deduplicate \
   "${GEA_FW_INCLUDES[@]}" \
+  -I "$ROOT/targets/ios/main" \
   "$GEA_ENGINE_DIR/ui/core.cpp" \
   "$GEA_ENGINE_DIR/ui/tree_state.cpp" \
   "$GEA_ENGINE_DIR/ui/css_atom.cpp" \

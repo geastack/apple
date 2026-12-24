@@ -54,16 +54,17 @@ void registerCameraSurface();
 
 namespace {
 
-UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color)
+UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color, std::uint8_t alpha = 255)
 {
 	// Style colours are native pixels (RGBA8888 on iOS) — unpack full 8-bit
-	// channels so native UIKit views render true colour, not 565-quantized.
+	// channels so native UIKit views render true colour, not 565-quantized. The
+	// style keeps the CSS alpha beside the colour (255 = opaque).
 	int r, g, b, a;
 	gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
 	return [UIColor colorWithRed:static_cast<CGFloat>(r) / 255.0
 	                       green:static_cast<CGFloat>(g) / 255.0
 	                        blue:static_cast<CGFloat>(b) / 255.0
-	                       alpha:1.0];
+	                       alpha:static_cast<CGFloat>(alpha) / 255.0];
 }
 
 NSString *NSStringFromAttr(const char *value)
@@ -574,9 +575,10 @@ int tvRemoteButtonForPress(UIPressType type)
 		field.hidden = (node.style.display == 1 || node.style.opacity == 0 || w <= 0 || h <= 0);
 		field.userInteractionEnabled = !field.hidden;
 		field.alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
-		field.backgroundColor = node.style.has_bg ? rgb565ToUIColor(node.style.bg_color) : UIColor.clearColor;
+		const gea::ios::BackgroundPaint background = gea::ios::backgroundPaint(node);
+		field.backgroundColor = background.alpha > 0 ? rgb565ToUIColor(background.color, background.alpha) : UIColor.clearColor;
 		field.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, gea::embedded::ui::uniformBorderWidth(node.style))) * canvasScale;
-		field.layer.borderColor = rgb565ToUIColor(node.style.border_color).CGColor;
+		field.layer.borderColor = rgb565ToUIColor(node.style.border_color, node.style.border_alpha).CGColor;
 		const int tl = std::max<int>(0, node.style.border_radius[0]);
 		const int tr = std::max<int>(0, node.style.border_radius[1]);
 		const int br = std::max<int>(0, node.style.border_radius[2]);
@@ -587,7 +589,7 @@ int tvRemoteButtonForPress(UIPressType type)
 		field.layer.cornerRadius = radius * canvasScale;
 		field.layer.masksToBounds = field.layer.cornerRadius > 0;
 		const CGFloat fontSize = std::max<CGFloat>(1.0, static_cast<CGFloat>(node.style.font_size > 0 ? node.style.font_size : 16) * canvasScale);
-		field.textColor = rgb565ToUIColor(node.style.text_color);
+		field.textColor = rgb565ToUIColor(node.style.text_color, node.style.text_alpha);
 		field.font = gea::ios::fontForId(node.style.font_id, fontSize);
 		field.textAlignment = textAlignmentForStyle(node.style.text_align);
 		NSMutableDictionary *textAttrs = textAttributes(field.font, field.textColor, node.style.text_decoration);

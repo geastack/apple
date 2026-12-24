@@ -42,7 +42,7 @@
 
 namespace gea::ios::renderer {
 
-UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color);
+UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color, std::uint8_t alpha = 255);
 CGFloat canvasScaleForView(UIView *view);
 void dispatchSyntheticTap(UIView *rootView, CGPoint point);
 bool isScrollableNode(const gea::embedded::ui::Node &node);

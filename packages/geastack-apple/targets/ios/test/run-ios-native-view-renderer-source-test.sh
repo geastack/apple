@@ -149,6 +149,15 @@ reject_source "$ROOT/targets/ios/main/ios_main.mm" \
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "renderer.sync(self.displayView, root)" \
   "iOS app tick should sync UIKit views after running the GEA frame"
+require_source "$ROOT/targets/ios/main/renderer/view_reconciler.mm" \
+  "rgb565ToUIColor(background.color, background.alpha)" \
+  "iOS native views should draw a translucent background colour translucent"
+require_source "$ROOT/targets/ios/main/renderer/view_reconciler.mm" \
+  "rgb565ToUIColor(node.style.border_color, node.style.border_alpha)" \
+  "iOS native views should draw a translucent border colour translucent"
+require_source "$ROOT/targets/ios/main/renderer/native_label.mm" \
+  "rgb565ToUIColor(node.style.text_color, node.style.text_alpha)" \
+  "iOS native text should draw a translucent colour translucent"
 require_source "$ROOT/targets/ios/main/canvas_view.mm" \
   "Tree::instance().canvas" \
   "iOS canvas view should render explicit canvas node buffers"
