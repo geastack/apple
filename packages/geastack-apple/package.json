@@ -126,7 +126,7 @@
   "scripts": {
     "prepublishOnly": "npm run build",
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && node --check targets/macos/test-sync-resources-fonts.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

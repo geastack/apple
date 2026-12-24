@@ -10,8 +10,9 @@ function values(name) {
   const out = []
   const prefix = `${name}=`
   for (let index = 0; index < args.length; index += 1) {
-    if (args[index] === name) out.push(args[index + 1] || '')
-    else if (args[index].startsWith(prefix)) out.push(args[index].slice(prefix.length))
+    const arg = args[index] ?? ''
+    if (arg === name) out.push(args[index + 1] || '')
+    else if (arg.startsWith(prefix)) out.push(arg.slice(prefix.length))
   }
   return out.filter(Boolean)
 }
@@ -57,19 +58,27 @@ function syncFile(source, destination) {
   changed = true
 }
 
+function isErrnoException(error) {
+  return error instanceof Error && 'code' in error
+}
+
 function removeFile(file) {
   try {
     fs.lstatSync(file)
   } catch (error) {
-    if (error?.code === 'ENOENT') return
+    if (isErrnoException(error) && error.code === 'ENOENT') return
     throw error
   }
   fs.rmSync(file, { force: true })
   changed = true
 }
 
-function isSafeBasename(value) {
-  return value !== '.' && value !== '..' && path.basename(value) === value && !value.includes('/') && !value.includes('\\')
+function isSafeBasename(name) {
+  return name !== '.' && name !== '..' && path.basename(name) === name && !name.includes('/') && !name.includes('\\')
+}
+
+function isObject(item) {
+  return typeof item === 'object' && item !== null && !Array.isArray(item)
 }
 
 // Every stylesheet the compiled app imports, from the module graph its build
@@ -84,10 +93,13 @@ function moduleGraphCss(graphPath) {
     return []
   }
   const files = new Set()
-  for (const module of Array.isArray(graph?.modules) ? graph.modules : []) {
-    for (const id of [module?.file, module?.id, ...(Array.isArray(module?.imports) ? module.imports.map((item) => item?.resolvedId) : [])]) {
+  const modules = isObject(graph) && Array.isArray(graph.modules) ? graph.modules : []
+  for (const module of modules) {
+    if (!isObject(module)) continue
+    const imports = Array.isArray(module.imports) ? module.imports.map((item) => (isObject(item) ? item.resolvedId : undefined)) : []
+    for (const id of [module.file, module.id, ...imports]) {
       if (typeof id !== 'string') continue
-      const file = id.split(/[?#]/, 1)[0]
+      const file = id.split(/[?#]/, 1)[0] ?? ''
       if (file.endsWith('.css') && fs.existsSync(file) && fs.statSync(file).isFile()) files.add(file)
     }
   }
@@ -109,38 +121,46 @@ function walkCss(root, visit) {
 // not leave stale resources in the app bundle.
 const desiredFonts = new Map()
 const desiredFontLicenses = new Map()
+// font-family (lowercased) -> every file its @font-face rules name, in order.
+// A family declared once per weight (Inter 400/500/600) keeps all of its
+// faces; the macOS font registry picks the face closest to the requested
+// weight. Before this only the first rule's file was kept, so every weight of
+// such a family rendered as the first one.
 const fontAliases = new Map()
 function visitCss(cssPath) {
-    const css = fs.readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-    const facePattern = /@font-face\s*\{([^}]+)\}/gi
-    let face
-    while ((face = facePattern.exec(css)) !== null) {
-      const source = face[1].match(/src\s*:\s*url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"']+))\s*\)/i)
-      if (!source) continue
-      const raw = (source[1] || source[2] || source[3] || '').trim()
-      if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith('data:')) continue
-      const clean = raw.split(/[?#]/, 1)[0]
-      const resolved = path.resolve(path.dirname(cssPath), clean)
-      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) continue
-      const basename = path.basename(resolved)
-      const family = face[1].match(/(?:^|;)\s*font-family\s*:\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i)
-      const alias = (family?.[1] || family?.[2] || family?.[3] || '').trim().toLowerCase()
-      if (alias && (!desiredFonts.has(basename) || desiredFonts.get(basename) === resolved) && !fontAliases.has(alias)) {
-        fontAliases.set(alias, basename)
-      }
-      if (!desiredFonts.has(basename)) {
-        desiredFonts.set(basename, resolved)
-        // Preserve licenses alongside packaged font bytes, using a font-specific
-        // name so independent families with OFL.txt cannot overwrite each other.
-        for (const name of ['OFL.txt', 'LICENSE.txt', 'LICENSE']) {
-          const license = path.join(path.dirname(resolved), name)
-          if (fs.existsSync(license) && fs.statSync(license).isFile()) {
-            desiredFontLicenses.set(`${basename}.license.txt`, license)
-            break
-          }
+  const css = fs.readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const facePattern = /@font-face\s*\{([^}]+)\}/gi
+  let face
+  while ((face = facePattern.exec(css)) !== null) {
+    const body = face[1] ?? ''
+    const source = body.match(/src\s*:\s*url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"']+))\s*\)/i)
+    if (!source) continue
+    const raw = (source[1] || source[2] || source[3] || '').trim()
+    if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith('data:')) continue
+    const clean = raw.split(/[?#]/, 1)[0] ?? ''
+    const resolved = path.resolve(path.dirname(cssPath), clean)
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) continue
+    const basename = path.basename(resolved)
+    const family = body.match(/(?:^|;)\s*font-family\s*:\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i)
+    const alias = (family?.[1] || family?.[2] || family?.[3] || '').trim().toLowerCase()
+    if (alias && (!desiredFonts.has(basename) || desiredFonts.get(basename) === resolved)) {
+      const files = fontAliases.get(alias) ?? []
+      if (!files.includes(basename)) files.push(basename)
+      fontAliases.set(alias, files)
+    }
+    if (!desiredFonts.has(basename)) {
+      desiredFonts.set(basename, resolved)
+      // Preserve licenses alongside packaged font bytes, using a font-specific
+      // name so independent families with OFL.txt cannot overwrite each other.
+      for (const name of ['OFL.txt', 'LICENSE.txt', 'LICENSE']) {
+        const license = path.join(path.dirname(resolved), name)
+        if (fs.existsSync(license) && fs.statSync(license).isFile()) {
+          desiredFontLicenses.set(`${basename}.license.txt`, license)
+          break
         }
       }
     }
+  }
 }
 
 for (const graph of moduleGraphs) for (const cssPath of moduleGraphCss(graph)) visitCss(cssPath)
@@ -149,7 +169,7 @@ for (const root of [...appDirs, ...sharedCssDirs]) walkCss(root, visitCss)
 let previousFonts = []
 try {
   const previous = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
-  if (Array.isArray(previous.fonts)) {
+  if (isObject(previous) && Array.isArray(previous.fonts)) {
     previousFonts = previous.fonts.filter((item) => typeof item === 'string' && isSafeBasename(item))
   }
 } catch {
@@ -189,7 +209,9 @@ if (fs.existsSync(fontLicensesDir) && fs.readdirSync(fontLicensesDir).length ===
 
 const aliasesPath = path.join(resourcesDir, 'font-aliases.json')
 if (fontAliases.size) {
-  const contents = JSON.stringify(Object.fromEntries(fontAliases), null, 2) + '\n'
+  // A family with one face stays a plain filename, the format older runtimes read.
+  const entries = [...fontAliases].map(([alias, files]) => [alias, files.length === 1 ? (files[0] ?? '') : files])
+  const contents = JSON.stringify(Object.fromEntries(entries), null, 2) + '\n'
   if (!fs.existsSync(aliasesPath) || fs.readFileSync(aliasesPath, 'utf8') !== contents) {
     const temporary = `${aliasesPath}.tmp.${process.pid}`
     fs.writeFileSync(temporary, contents)
