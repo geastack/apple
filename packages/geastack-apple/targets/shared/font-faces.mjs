@@ -1,6 +1,7 @@
-// The @font-face rules of an app's stylesheets, for an iOS or tvOS build: which
-// font file each family names, so the build can put the files in the bundle
-// and the host (main/font_registry.mm) can draw a family with its rule's file.
+// The @font-face rules of an app's stylesheets, for an iOS, tvOS or macOS build:
+// which font file each family names, so the build can put the files in the
+// bundle and the host (its main/font_registry.mm) can draw a family with its
+// rule's file.
 //
 // A rule is looked for in the stylesheets under the app's folder, in those the
 // module graph says the program imports, a package's for one, and in those all
@@ -208,9 +209,12 @@ function hashOf(file) {
 // `staged` lists the files that are already going into the bundle (the app's
 // assets/fonts, the packages' resources): a rule naming one of them adds no
 // second copy, and no other font takes its name. `geaCore` is the folder of
-// @geastack/core, whose Vite resolves an @import of a package.
-export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], geaCore = '' }) {
-  const own = cssFilesUnder(appRoot)
+// @geastack/core, whose Vite resolves an @import of a package. `sharedDirs` are
+// folders of stylesheets that count as imported ones. With `everyFace`, `files`
+// has the file of every rule and not only the one its family is drawn with: on
+// macOS an app can also name a font file's own family.
+export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], geaCore = '', sharedDirs = [], everyFace = false }) {
+  const own = appRoot ? cssFilesUnder(appRoot) : []
   const imported = []
   const seen = new Set(own)
   const add = (file) => {
@@ -219,7 +223,8 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
     imported.push(file)
   }
   moduleGraphCssFiles(moduleGraphPath).forEach(add)
-  const resolvePackageCss = packageCssResolver(appRoot, geaCore)
+  for (const dir of sharedDirs) cssFilesUnder(dir).forEach(add)
+  const resolvePackageCss = packageCssResolver(appRoot || process.cwd(), geaCore)
   // Family, lower case -> its rules, the app's own and the imported ones.
   const families = new Map()
   for (const [place, cssFiles] of [own, imported].entries()) {
@@ -261,5 +266,6 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
   for (const [key, [ownFaces, importedFaces]] of families) {
     faces[key] = bundledNameOf(chooseFace(ownFaces.length > 0 ? ownFaces : importedFaces).file)
   }
+  if (everyFace) for (const [ownFaces, importedFaces] of families.values()) for (const { file } of [...ownFaces, ...importedFaces]) bundledNameOf(file)
   return { faces, files }
 }

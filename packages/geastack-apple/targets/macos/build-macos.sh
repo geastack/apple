@@ -886,9 +886,9 @@ NODE
   hooksText='#pragma once
 #ifdef __cplusplus
 extern "C" void gea_debugger_note_listener(int node, const char *type, void *const *sites, int count);
-extern "C" void gea_ui_note_delegated_listener(int node, const char *type);
+extern "C" void gea_macos_note_jsx_listener(int node, const char *type);
 #define GEA_JSX_NODE_LISTENER_HOOK(node, type) do { \
-  gea_ui_note_delegated_listener((node), (type)); \
+  gea_macos_note_jsx_listener((node), (type)); \
   _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wframe-address\"") \
   void *const geaDebuggerSites[] = {__builtin_return_address(1), __builtin_return_address(2), \
                                     __builtin_return_address(3), __builtin_return_address(4)}; \
@@ -898,6 +898,8 @@ extern "C" void gea_ui_note_delegated_listener(int node, const char *type);
 #endif'
   [[ -f "$debuggerHooks" && "$(cat "$debuggerHooks")" == "$hooksText" ]] || printf '%s\n' "$hooksText" > "$debuggerHooks"
   CXX_DEFINES+=(-DGEA_NATIVE_DEBUGGER=1 -include "$debuggerHooks")
+else
+  CXX_DEFINES+=(-include "$ROOT_DIR/targets/macos/main/gea_macos_prefix.h")
 fi
 MACOS_SHARED_RUNTIME_BUILTINS="${GEA_MACOS_SHARED_RUNTIME_BUILTINS:-0}"
 case "$MACOS_SHARED_RUNTIME_BUILTINS" in
@@ -978,6 +980,8 @@ while IFS= read -r __csrc; do C_SOURCES+=("$__csrc"); done < <(gea_fw_c_sources)
 CXX_SOURCES=(
   "$ROOT_DIR/targets/macos/main/macos_memory.cpp"
   "$ROOT_DIR/targets/macos/main/macos_sensors.cpp"
+  # Which presses the interface takes over a host extension, shared with iOS.
+  "$ROOT_DIR/targets/shared/pointer_claim.cpp"
 )
 # Framework C++ sources (engine/host/elements) from the shared manifest.
 # Apple (AppKit-native) lacks camera/power, uses its own run loop, and has no
@@ -1036,6 +1040,7 @@ MM_SOURCES=(
   "$ROOT_DIR/targets/shared/apple_audio.mm"
   "$ROOT_DIR/targets/macos/main/macos_main.mm"
   "$ROOT_DIR/targets/macos/main/appkit_host.mm"
+  "$ROOT_DIR/targets/macos/main/macos_extension_views.mm"
   "$ROOT_DIR/targets/macos/main/macos_native_shell.mm"
   "$ROOT_DIR/targets/macos/main/macos_windows.mm"
   "$ROOT_DIR/targets/macos/main/macos_display.mm"
@@ -2051,104 +2056,27 @@ if [[ -n "$APP_META" && "${GEA_MACOS_PRERENDER:-0}" != "1" ]]; then
   fi
 fi
 
-# Copy any TTF / OTF referenced by @font-face in the app's CSS.
-if [[ "$MACOS_PIPELINE_CACHE" == "0" && "${GEA_MACOS_PRERENDER:-0}" != "1" ]]; then
-FONTS_OUT="$RES_DIR/Fonts"
-mkdir -p "$FONTS_OUT"
-APP_DIRS_FOR_FONTS=()
-d="$(resolve_app_dir "$APP_ID")"
-[[ -n "$d" ]] && APP_DIRS_FOR_FONTS+=("$d")
-for d in "${APP_DIRS_FOR_FONTS[@]}"; do
-  GEA_FONT_MODULE_GRAPH="$GENERATED_DIR/module-graph/gea-module-graph.json" \
-  node -e "
-    const fs = require('fs');
-    const path = require('path');
-    const appDir = process.argv[1];
-    const out = process.argv[2];
-    const sharedDirs = process.argv.slice(3);
-    function walk(dir) {
-      if (!fs.existsSync(dir)) return;
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          if (entry.name === 'node_modules' || entry.name === 'dist') continue;
-          walk(full);
-        } else if (entry.isFile() && entry.name.endsWith('.css')) {
-          visit(full);
-        }
-      }
-    }
-    function visit(full) {
-          const css = fs.readFileSync(full, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-          const re = /@font-face\s*\{([^}]+)\}/gi;
-          let m;
-          while ((m = re.exec(css)) !== null) {
-            const block = m[1];
-            const srcMatch = block.match(/src\s*:\s*url\(\s*(?:\"([^\"]+)\"|'([^']+)'|([^)\"']+))\s*\)/i);
-            if (!srcMatch) continue;
-            const raw = (srcMatch[1] || srcMatch[2] || srcMatch[3] || '').trim();
-            if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith('data:')) continue;
-            const clean = raw.split(/[?#]/, 1)[0];
-            const resolved = path.resolve(path.dirname(full), clean);
-            if (!fs.existsSync(resolved)) continue;
-            const base = path.basename(resolved);
-            const dest = path.join(out, base);
-            if (fs.existsSync(dest)) continue;
-            fs.copyFileSync(resolved, dest);
-            console.log('  copied font:', base);
-          }
-    }
-    // CSS the app imports from workspace packages lives outside its own dir;
-    // the module graph names every stylesheet the bundle actually pulled in.
-    const graph = process.env.GEA_FONT_MODULE_GRAPH;
-    if (graph && fs.existsSync(graph)) {
-      const seen = new Set();
-      const modules = JSON.parse(fs.readFileSync(graph, 'utf8')).modules || [];
-      const list = Array.isArray(modules) ? modules : Object.values(modules);
-      for (const m of list) {
-        for (const p of [m.file, m.id, ...((m.imports || []).map((i) => i && i.resolvedId))]) {
-          if (typeof p !== 'string' || !p.endsWith('.css') || seen.has(p) || !fs.existsSync(p)) continue;
-          seen.add(p);
-          visit(p);
-        }
-      }
-    }
-    walk(appDir);
-    for (const dir of sharedDirs) walk(dir);
-  " "$d" "$FONTS_OUT" "${GEA_SHARED_COMPONENT_DIRS[@]}"
-done
-
-# Per-app window config — the macOS main reads window.json out of Resources/
-# at launch to pick up size, transparent title bar, dark appearance, etc.
-# Source is the app's macos.json overlaid with gea.targets.macos.window from
-# the app's package.json (window-config.mjs), written as window.json so the runtime path is stable
-# regardless of which app id produced it.
+# The font files of the @font-face rules and the window config (window.json,
+# which the macOS main reads at launch: the app's macos.json overlaid with
+# gea.targets.macos.window of its package.json). With the cache off this fills
+# the folder that was emptied above.
 APP_DIR_FOR_CONFIG="$(resolve_app_dir "$APP_ID")"
-if [[ -n "$APP_DIR_FOR_CONFIG" ]]; then
-  node "$ROOT_DIR/targets/macos/window-config.mjs" "$APP_DIR_FOR_CONFIG" "$RES_DIR/window.json"
-fi
-else
-  APP_DIRS_FOR_FONTS=()
-  APP_DIR_FOR_CONFIG="$(resolve_app_dir "$APP_ID")"
-  [[ -n "$SINGLE_APP_DIR" ]] && APP_DIRS_FOR_FONTS+=("$SINGLE_APP_DIR")
-  RESOURCE_SYNC_ARGS=(
-    --resources-dir "$RES_DIR"
-    --manifest "$BUILD_DIR/resources-owned.json"
-    --config-dir "$APP_DIR_FOR_CONFIG"
-  )
-  for d in "${GEA_SHARED_COMPONENT_DIRS[@]}"; do
-    RESOURCE_SYNC_ARGS+=(--shared-css-dir "$d")
-  done
-  for d in ${APP_DIRS_FOR_FONTS[@]+"${APP_DIRS_FOR_FONTS[@]}"}; do
-    RESOURCE_SYNC_ARGS+=(--app-dir "$d")
-  done
-  # Stylesheets imported from workspace packages sit outside every app dir;
-  # the module graph lists each one the bundle pulled in.
-  graph="$GENERATED_DIR/module-graph/gea-module-graph.json"
-  [[ -f "$graph" ]] && RESOURCE_SYNC_ARGS+=(--module-graph "$graph")
-  RESOURCE_SYNC_RESULT="$(node "$ROOT_DIR/targets/macos/sync-resources.mjs" "${RESOURCE_SYNC_ARGS[@]}")"
-  if [[ "$RESOURCE_SYNC_RESULT" == *'changed=1'* ]]; then BUNDLE_CONTENT_CHANGED=1; fi
-fi
+RESOURCE_SYNC_ARGS=(
+  --resources-dir "$RES_DIR"
+  --manifest "$BUILD_DIR/resources-owned.json"
+  --config-dir "$APP_DIR_FOR_CONFIG"
+  --gea-core "$GEA_CORE"
+)
+for d in "${GEA_SHARED_COMPONENT_DIRS[@]}"; do
+  RESOURCE_SYNC_ARGS+=(--shared-css-dir "$d")
+done
+[[ -n "$SINGLE_APP_DIR" ]] && RESOURCE_SYNC_ARGS+=(--app-dir "$SINGLE_APP_DIR")
+# Stylesheets imported from workspace packages sit outside every app dir;
+# the module graph lists each one the bundle pulled in.
+graph="$GENERATED_DIR/module-graph/gea-module-graph.json"
+[[ -f "$graph" ]] && RESOURCE_SYNC_ARGS+=(--module-graph "$graph")
+RESOURCE_SYNC_RESULT="$(node "$ROOT_DIR/targets/macos/sync-resources.mjs" "${RESOURCE_SYNC_ARGS[@]}")"
+if [[ "$RESOURCE_SYNC_RESULT" == *'changed=1'* ]]; then BUNDLE_CONTENT_CHANGED=1; fi
 
 # Pack the help book (help-book.mjs) into Resources/<App Name>.help.
 HELP_APP_DIR="$(resolve_app_dir "$APP_ID")"

@@ -170,6 +170,40 @@ window click on a `data-window-action` element performs the action and logs
 <label>, "element": <node>}`. `apple/examples/menu-bar-window` is a worked
 example with a `replay.json`.
 
+## Host extensions
+
+Native code can own part of the window as a host extension, a rendering
+surface for example, by registering itself through
+`include/gea_appkit_host.h`. An app can draw through one and mount a gea root
+as well: the root's interface is then drawn over the extension's views, which
+show wherever the interface paints nothing. That is how a three.js game on
+`@geastack/native-webgl-angle` gets its menus and score display from TSX and
+CSS. Give the root no background, or a translucent one to dim the scene; an
+opaque root background covers the surface. An extension may add views while
+the app runs: the interface stays above them.
+
+An extension whose view takes the mouse (a map, say) gets the presses, drags,
+right clicks and wheel events where the interface neither paints, scrolls nor
+listens for pointers or the wheel, counting the elements around that point
+too. Listeners on the document or its body do not count, and do not hear a
+press the extension takes. A view that returns nil from `hitTest:`, as the
+WebGL surface does, leaves every press to the program. A press that an
+extension takes still ends the editing of a text field. Without an extension
+all of this is as it was. `main/macos_extension_views.mm` has the rules; which
+element takes a press is decided with iOS, in `targets/shared/pointer_claim.cpp`.
+
+## Fonts
+
+The `.ttf` and `.otf` files that `@font-face` rules name go into the app bundle
+(`sync-resources.mjs`), with their licenses, and text in a rule's `font-family`
+is drawn with that rule's file. The rules can be in the app's stylesheets, in
+those it imports from a package, and in those all of these `@import`; the
+app's own come first. When several rules declare one family, a single file
+draws all of its text: the one nearest to regular weight and style, and among
+equals the one whose `unicode-range` has the Latin letters. A variable font
+follows `font-weight` and `font-stretch`. iOS chooses the same files
+(`targets/shared/font-faces.mjs`).
+
 ## Wheel events
 
 A two-finger trackpad scroll or a mouse wheel over a Gea view dispatches a DOM

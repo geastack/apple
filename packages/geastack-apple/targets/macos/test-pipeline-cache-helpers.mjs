@@ -97,8 +97,8 @@ test "\${#APP_META_CACHE_IDS[@]}" -eq 1
   const resourcesDir = path.join(temporaryRoot, 'Resources')
   const resourceManifest = path.join(temporaryRoot, 'build', 'resources.json')
   fs.mkdirSync(path.join(appDir, 'fonts'), { recursive: true })
-  fs.writeFileSync(path.join(appDir, 'fonts', 'fixture.woff'), 'font-v1')
-  fs.writeFileSync(path.join(appDir, 'style.css'), '@font-face { src: url("./fonts/fixture.woff"); }\n')
+  fs.writeFileSync(path.join(appDir, 'fonts', 'fixture.ttf'), 'font-v1')
+  fs.writeFileSync(path.join(appDir, 'style.css'), '@font-face { font-family: Fixture; src: url("./fonts/fixture.ttf"); }\n')
   fs.writeFileSync(path.join(appDir, 'macos.json'), '{"width":640}\n')
   fs.mkdirSync(path.join(resourcesDir, 'Fonts'), { recursive: true })
   fs.writeFileSync(path.join(resourcesDir, 'Fonts', 'legacy.woff'), 'stale')
@@ -116,21 +116,21 @@ test "\${#APP_META_CACHE_IDS[@]}" -eq 1
     '--app-dir', appDir,
   ]
   assert.match(run(syncScript, syncArgs), /changed=1/)
-  assert.equal(fs.readFileSync(path.join(resourcesDir, 'Fonts', 'fixture.woff'), 'utf8'), 'font-v1')
+  assert.equal(fs.readFileSync(path.join(resourcesDir, 'Fonts', 'fixture.ttf'), 'utf8'), 'font-v1')
   assert.equal(fs.existsSync(path.join(resourcesDir, 'Fonts', 'legacy.woff')), false)
   assert.equal(fs.existsSync(path.join(resourcesDir, 'Fonts', 'interrupted.woff.tmp.123')), false)
   assert.equal(fs.existsSync(path.join(resourcesDir, 'window.json.tmp.123')), false)
   assert.equal(fs.readFileSync(containmentGuard, 'utf8'), 'guard', 'a corrupt manifest must not escape Fonts/')
   assert.match(run(syncScript, syncArgs), /changed=0/)
 
-  fs.writeFileSync(path.join(appDir, 'fonts', 'fixture.woff'), 'font-v2')
+  fs.writeFileSync(path.join(appDir, 'fonts', 'fixture.ttf'), 'font-v2')
   assert.match(run(syncScript, syncArgs), /changed=1/)
-  assert.equal(fs.readFileSync(path.join(resourcesDir, 'Fonts', 'fixture.woff'), 'utf8'), 'font-v2')
+  assert.equal(fs.readFileSync(path.join(resourcesDir, 'Fonts', 'fixture.ttf'), 'utf8'), 'font-v2')
 
   fs.rmSync(path.join(appDir, 'style.css'))
   fs.rmSync(path.join(appDir, 'macos.json'))
   assert.match(run(syncScript, syncArgs), /changed=1/)
-  assert.equal(fs.existsSync(path.join(resourcesDir, 'Fonts', 'fixture.woff')), false)
+  assert.equal(fs.existsSync(path.join(resourcesDir, 'Fonts', 'fixture.ttf')), false)
   assert.equal(fs.existsSync(path.join(resourcesDir, 'window.json')), false)
 
   const generatedDir = path.join(temporaryRoot, 'generated')

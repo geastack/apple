@@ -137,6 +137,7 @@ static int geaKeyboardTarget(int root) {
 	if (event.type == NSEventTypeLeftMouseDown &&
 	    [GeaWindows dragMainWindow:self withEvent:event root:gea::embedded::ui::Tree::instance().mountedRoot()])
 		return;
+	if (event.type == NSEventTypeLeftMouseDown) gea::macos::endEditingForExtensionPress(self.contentView, event);
 	[super sendEvent:event];
 }
 @end
@@ -290,6 +291,24 @@ static bool geaOwnsContourPress(int x, int y) {
  for(int i=0;i<15;i++) if(pressed & (1u<<i)) [self geaSendKey:2000+i];
 }
 - (BOOL)isFlipped { return NO; }
+// Host extensions put their views in here too, some while the app runs; the
+// interface stays above them, and leaves them the mouse where it has nothing.
+- (void)addSubview:(NSView *)view {
+ if (![self geaPutBelowInterface:view]) [super addSubview:view];
+}
+- (void)addSubview:(NSView *)view positioned:(NSWindowOrderingMode)place relativeTo:(NSView *)other {
+ const BOOL onTop=place==NSWindowAbove && (!other || other==gea::macos::interfaceViewOver(self,view));
+ if (!onTop || ![self geaPutBelowInterface:view]) [super addSubview:view positioned:place relativeTo:other];
+}
+- (BOOL)geaPutBelowInterface:(NSView *)view {
+ NSView *interface=self.geaPlacingView ? nil : gea::macos::interfaceViewOver(self,view);
+ if (!interface) return NO;
+ self.geaPlacingView=YES;
+ [super addSubview:view positioned:NSWindowBelow relativeTo:interface];
+ self.geaPlacingView=NO;
+ return YES;
+}
+- (NSView *)hitTest:(NSPoint)point { return gea::macos::hitPastInterface(self,point,[super hitTest:point]); }
 - (BOOL)acceptsFirstResponder { return [self geaInputRoot]>=0; }
 - (BOOL)becomeFirstResponder {const BOOL accepted=[super becomeFirstResponder];if(accepted)gea::macos::nativeRootFocusChanged(self,true,geaKeyboardTarget([self geaInputRoot]));return accepted;}
 - (BOOL)resignFirstResponder {const BOOL accepted=[super resignFirstResponder];if(accepted)gea::macos::nativeRootFocusChanged(self,false,-1);return accepted;}

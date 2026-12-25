@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { collectFontFaces } from '../font-faces.mjs'
+import { collectFontFaces } from '../../shared/font-faces.mjs'
 
 function fixture() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gea-ios-font-faces-')))
