@@ -173,8 +173,7 @@ opaque root background covers the surface. While no root is mounted the
 surface has the window to itself, as before. A background, border or text
 colour with alpha (`rgba(...)`) is drawn translucent. Gradients are not drawn:
 a background that is only a gradient shows as one flat colour, and so does text
-that a gradient fills (`background-clip: text`). An `:active` background is
-drawn opaque.
+that a gradient fills (`background-clip: text`).
 
 On an iPhone the surface fills the screen and the interface is laid out in the
 safe area; the background colour of the root, and of an overlay as large as the

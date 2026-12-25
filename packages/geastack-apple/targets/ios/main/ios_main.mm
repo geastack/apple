@@ -735,13 +735,7 @@ int tvRemoteButtonForPress(UIPressType type)
 {
 	// Only the primary pointer (0) drives the single-point hardware touch state
 	// that polling apps read; every finger dispatches DOM-style touch events.
-	if (pointerId == 0) {
-		gea_ios_touch_set_state(touching ? 1 : 0, x, y);
-		if (phase == gea::framework::events::TouchPhase::Down)
-			gea::ios::notePress(gea::embedded::ui::Tree::instance().hitTestNode(x, y));
-		else if (phase == gea::framework::events::TouchPhase::Up)
-			gea::ios::noteRelease();
-	}
+	if (pointerId == 0) gea_ios_touch_set_state(touching ? 1 : 0, x, y);
 	gea::framework::events::Event event{};
 	event.type = gea::framework::events::EventType::Touch;
 	event.touchPhase = phase;

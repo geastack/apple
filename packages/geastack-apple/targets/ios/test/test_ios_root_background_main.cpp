@@ -112,38 +112,7 @@ int testBackgroundPaint()
 	if (!expect(gea::ios::backgroundPaint(node).alpha == 100 && gea::ios::backgroundPaint(node).color == grey,
 	            "a background should keep its colour and alpha")) return 1;
 
-	// An element that has only an `:active` background, black, pressed through the
-	// text in it: Input::pointerDown sets the colour and leaves the alpha at 0.
-	node.style.has_bg = 0;
 	node.style.bg_alpha = 0;
-	node.style.has_active_bg = 1;
-	node.style.active_bg_color = black;
-	gea::ios::notePress(2);
-	node.style.has_bg = 1;
-	node.style.bg_color = black;
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 255, "a pressed black background should be opaque")) return 1;
-	if (!expect(gea::ios::backgroundPaint(state.nodes[0]).alpha == 0, "only the pressed element should change")) return 1;
-	gea::ios::noteRelease();
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a released background should go")) return 1;
-
-	// The engine leaves an authored `transparent` alone, stored as black too.
-	gea::ios::notePress(1);
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a transparent background should stay clear under a touch")) return 1;
-	gea::ios::noteRelease();
-
-	// A translucent one shows its `:active` colour opaque, and its own at rest.
-	node.style.bg_alpha = 100;
-	node.style.active_bg_color = grey;
-	gea::ios::notePress(1);
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 100, "a touch the engine does not show should change nothing")) return 1;
-	node.style.bg_color = grey;
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 255, "the pressed colour of a translucent element should be opaque")) return 1;
-	gea::ios::noteRelease();
-	node.style.bg_color = black;
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 100, "a translucent background should come back")) return 1;
-	node.style.bg_alpha = 0;
-
-	node.style.has_active_bg = 0;
 	node.style.bg_color = 0;
 	node.style.bg_fill = 1;
 	// rstyleMut lives in style.cpp, with the rest of the engine: take the pool's
