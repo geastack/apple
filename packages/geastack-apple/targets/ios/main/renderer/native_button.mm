@@ -73,7 +73,6 @@ extern "C" void gea_ios_touch_set_state(int touching, int x, int y);
 	const int x = static_cast<int>(std::lround(point.x));
 	const int y = static_cast<int>(std::lround(point.y));
 	[self setNativeTouchState:YES];
-	gea::ios::notePress(tree.hitTestNode(x, y));
 	tree.pointerDown(x, y);
 	[self dispatchPointerEvent:gea::framework::events::PointerEventType::TouchStart activeTouch:YES];
 }
@@ -98,7 +97,6 @@ extern "C" void gea_ios_touch_set_state(int touching, int x, int y);
 	if (self.nodeId >= tree.nodeCount()) return;
 	[self setNativeTouchState:NO];
 	tree.pointerUp();
-	gea::ios::noteRelease();
 	[self dispatchPointerEvent:gea::framework::events::PointerEventType::TouchEnd activeTouch:NO];
 	if (inside) {
 		[self dispatchPointerEvent:gea::framework::events::PointerEventType::Click activeTouch:NO];

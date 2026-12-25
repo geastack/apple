@@ -14,16 +14,6 @@ using gea::embedded::ui::Node;
 using gea::embedded::ui::StyleValues;
 using gea::embedded::ui::Tree;
 
-// The element a touch holds down that shows an `:active` background, or -1.
-int gPressedNode = -1;
-
-bool showsPressedBackground(const Node &node)
-{
-	const Tree &tree = Tree::instance();
-	return gPressedNode >= 0 && gPressedNode < tree.nodeCount() && &tree.node(gPressedNode) == &node &&
-	       node.style.has_active_bg && node.style.bg_color == node.style.active_bg_color;
-}
-
 // The even mix of a gradient's stops, weighted by their alpha as CSS blends
 // them: a stop that fades to `transparent` does not darken the others.
 BackgroundPaint averageOf(std::initializer_list<BackgroundPaint> stops)
@@ -84,9 +74,6 @@ BackgroundPaint flatBackground(const Node &node)
 {
 	const auto &style = node.style;
 	if (!style.has_bg) return {};
-	// The engine swaps only the colour of a pressed element, not its alpha, and
-	// keeps no alpha for the `:active` colour: it is drawn opaque.
-	if (showsPressedBackground(node)) return {style.bg_color, 255};
 	if (style.bg_alpha > 0) return {style.bg_color, style.bg_alpha};
 	// The native views draw no gradients. One flat colour stands in for a
 	// gradient that is all the background there is: text on it stays readable.
@@ -103,23 +90,6 @@ BackgroundPaint flatBackground(const Node &node)
 }
 
 }  // namespace
-
-void notePress(int hitNode)
-{
-	using namespace gea::embedded::ui;
-	const Tree &tree = Tree::instance();
-	gPressedNode = -1;
-	// The element Input::pointerDown highlights.
-	for (int id = hitNode; id >= 0 && id < tree.nodeCount(); id = tree.node(id).parent) {
-		const Node &node = tree.node(id);
-		if (!node.style.has_active_bg && !(node.style.has_bg && isNativeButtonNodeType(node.type))) continue;
-		// It leaves one with a transparent background as it is.
-		if (!node.style.has_bg || node.style.bg_alpha > 0) gPressedNode = id;
-		return;
-	}
-}
-
-void noteRelease() { gPressedNode = -1; }
 
 BackgroundPaint backgroundPaint(const Node &node)
 {
