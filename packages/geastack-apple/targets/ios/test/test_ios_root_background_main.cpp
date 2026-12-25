@@ -1,12 +1,22 @@
 #include "ios_root_background.h"
 #include "ios_touch_claim.h"
 
+#include "ui/style_values.h"
 #include "ui/tree_internal.h"
 #include "ui/tree_state.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+
+extern "C" void gea_ios_note_jsx_listener(int node, const char *type);
+
+// The engine's own is in style.cpp, with the rest of the engine: here clip list
+// 1 is `text`.
+bool gea::embedded::ui::StyleValues::hasTextBackgroundClip(const ComputedStyle &style)
+{
+	return rstyle(style).bg_clip == 1;
+}
 
 namespace gea::framework::app::generated {
 void drainMicrotasks() {}
@@ -102,15 +112,36 @@ int testBackgroundPaint()
 	if (!expect(gea::ios::backgroundPaint(node).alpha == 100 && gea::ios::backgroundPaint(node).color == grey,
 	            "a background should keep its colour and alpha")) return 1;
 
-	// Input::pointerDown on an element that has only an `:active` background.
+	// An element that has only an `:active` background, black, pressed through the
+	// text in it: Input::pointerDown sets the colour and leaves the alpha at 0.
+	node.style.has_bg = 0;
 	node.style.bg_alpha = 0;
 	node.style.has_active_bg = 1;
-	node.style.active_bg_color = grey;
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 255, "a pressed background should be opaque")) return 1;
-	node.style.bg_color = black;
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a transparent background should not show before a press")) return 1;
 	node.style.active_bg_color = black;
-	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a black pressed colour should not turn a transparent one black")) return 1;
+	gea::ios::notePress(2);
+	node.style.has_bg = 1;
+	node.style.bg_color = black;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 255, "a pressed black background should be opaque")) return 1;
+	if (!expect(gea::ios::backgroundPaint(state.nodes[0]).alpha == 0, "only the pressed element should change")) return 1;
+	gea::ios::noteRelease();
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a released background should go")) return 1;
+
+	// The engine leaves an authored `transparent` alone, stored as black too.
+	gea::ios::notePress(1);
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a transparent background should stay clear under a touch")) return 1;
+	gea::ios::noteRelease();
+
+	// A translucent one shows its `:active` colour opaque, and its own at rest.
+	node.style.bg_alpha = 100;
+	node.style.active_bg_color = grey;
+	gea::ios::notePress(1);
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 100, "a touch the engine does not show should change nothing")) return 1;
+	node.style.bg_color = grey;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 255, "the pressed colour of a translucent element should be opaque")) return 1;
+	gea::ios::noteRelease();
+	node.style.bg_color = black;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 100, "a translucent background should come back")) return 1;
+	node.style.bg_alpha = 0;
 
 	node.style.has_active_bg = 0;
 	node.style.bg_color = 0;
@@ -124,6 +155,25 @@ int testBackgroundPaint()
 	rare.bg_gradient_to_color = packNative8(100, 0, 0, 255);
 	auto paint = gea::ios::backgroundPaint(node);
 	if (!expect(paint.alpha == 255 && paint.color == packNative8(150, 0, 0, 255), "a gradient should show as the mix of its colours")) return 1;
+	gea::framework::graphics::pixel::native_t windowColor = 0;
+	state.mountedRoot = 1;
+	if (!expect(gea::ios::mountedRootBackgroundColor(&windowColor) && windowColor == paint.color,
+	            "the window should have the root's gradient colour")) return 1;
+	state.mountedRoot = 0;
+
+	// `background-clip: text` with a transparent text in the element.
+	auto &text = state.nodes[2];
+	text.style.text_color = grey;
+	text.style.text_alpha = 0;
+	if (!expect(gea::ios::textPaint(text).alpha == 0, "a transparent text should stay transparent")) return 1;
+	rare.bg_clip = 1;
+	if (!expect(gea::ios::backgroundPaint(node).alpha == 0, "a background clipped to the text should fill no box")) return 1;
+	if (!expect(gea::ios::textPaint(text).alpha == 255 && gea::ios::textPaint(text).color == paint.color,
+	            "a transparent text should show the background clipped to it")) return 1;
+	text.style.text_alpha = 255;
+	if (!expect(gea::ios::textPaint(text).color == grey, "an opaque text should keep its colour")) return 1;
+	rare.bg_clip = 0;
+
 	rare.bg_gradient_to_color = black;
 	rare.bg_gradient_to_alpha = 0;
 	paint = gea::ios::backgroundPaint(node);
@@ -171,6 +221,35 @@ int testTouchClaims()
 	tree.setEventListener(1, "touchstart", [](gea::framework::events::PointerEvent &) {});
 	if (!expect(gea::ios::nodeClaimsTouch(1), "a touch listener should claim its element's touches")) return 1;
 
+	for (const char *type : {"touchmove", "pointermove", "pointercancel"}) {
+		mountLayoutTree();
+		gea_ios_note_jsx_listener(1, type);
+		if (!expect(gea::ios::nodeClaimsTouch(1), "a JSX handler for moves should claim its element's touches")) return 1;
+	}
+	mountLayoutTree();
+	gea_ios_note_jsx_listener(1, "keydown");
+	if (!expect(!gea::ios::nodeClaimsTouch(1), "a JSX key handler should not claim touches")) return 1;
+
+	// A panel, and over it a clear layer as large as the root.
+	mountLayoutTree();
+	for (int i = 0; i < 3; i++) state.nodes[i].layout.width = state.nodes[i].layout.height = 100;
+	auto &panel = state.nodes[1];
+	auto &layer = state.nodes[2];
+	layer.type = gea::embedded::ui::NodeType::View;
+	layer.parent = 0;
+	panel.first_child = -1;
+	panel.next_sibling = 2;
+	panel.layout.width = 50;
+	panel.style.has_bg = 1;
+	panel.style.bg_alpha = 255;
+	if (!expect(gea::ios::interfacePaintsAt(10, 10), "a panel under a clear layer should claim its touches")) return 1;
+	if (!expect(!gea::ios::interfacePaintsAt(60, 10), "beside the panel the touch should go to the surface")) return 1;
+	panel.style.pointer_events = 1;
+	if (!expect(!gea::ios::interfacePaintsAt(10, 10), "a panel without pointer events should leave the touch")) return 1;
+	panel.style.pointer_events = 0;
+	panel.style.display = 1;
+	if (!expect(!gea::ios::interfacePaintsAt(10, 10), "a hidden panel should leave the touch")) return 1;
+
 	// A list that can scroll, and one whose content fits.
 	mountLayoutTree();
 	state.nodes[1].layout.height = 100;
@@ -200,6 +279,7 @@ int main()
 	state.mountedRoot = 0;
 	state.nodes[0].style.has_bg = 1;
 	state.nodes[0].style.bg_color = 0x1234;
+	state.nodes[0].style.bg_alpha = 255;
 
 	color = 0;
 	if (!expect(gea::ios::mountedRootBackgroundColor(&color), "mounted root background should be present")) return 1;
@@ -208,6 +288,7 @@ int main()
 	state.nodeCount = 2;
 	state.nodes[1].style.has_bg = 1;
 	state.nodes[1].style.bg_color = 0x4321;
+	state.nodes[1].style.bg_alpha = 255;
 
 	color = 0;
 	if (!expect(gea::ios::mountedRootBackgroundColor(&color), "mounted root background should remain present with children")) return 1;

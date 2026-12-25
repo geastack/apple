@@ -1,5 +1,6 @@
 #include "ios_root_background.h"
 
+#include "ui/style_values.h"
 #include "ui/tree_internal.h"
 
 #include <cmath>
@@ -10,7 +11,18 @@ namespace {
 
 namespace pixel = gea::framework::graphics::pixel;
 using gea::embedded::ui::Node;
+using gea::embedded::ui::StyleValues;
 using gea::embedded::ui::Tree;
+
+// The element a touch holds down that shows an `:active` background, or -1.
+int gPressedNode = -1;
+
+bool showsPressedBackground(const Node &node)
+{
+	const Tree &tree = Tree::instance();
+	return gPressedNode >= 0 && gPressedNode < tree.nodeCount() && &tree.node(gPressedNode) == &node &&
+	       node.style.has_active_bg && node.style.bg_color == node.style.active_bg_color;
+}
 
 // The even mix of a gradient's stops, weighted by their alpha as CSS blends
 // them: a stop that fades to `transparent` does not darken the others.
@@ -66,18 +78,16 @@ void collectBackdrop(BackdropColor &out, const Tree &tree, int id, const Node &a
 		collectBackdrop(out, tree, child, area, opacity);
 }
 
-}  // namespace
-
-BackgroundPaint backgroundPaint(const Node &node)
+// The background of an element as one colour, wherever it is painted: behind the
+// element, or in its text (`background-clip: text`).
+BackgroundPaint flatBackground(const Node &node)
 {
 	const auto &style = node.style;
 	if (!style.has_bg) return {};
+	// The engine swaps only the colour of a pressed element, not its alpha, and
+	// keeps no alpha for the `:active` colour: it is drawn opaque.
+	if (showsPressedBackground(node)) return {style.bg_color, 255};
 	if (style.bg_alpha > 0) return {style.bg_color, style.bg_alpha};
-	// Pressing an element that has only an `:active` background sets the colour
-	// but not its alpha (Input::pointerDown). An authored `transparent` is stored
-	// as black with alpha 0, so a black one cannot be told apart and stays clear.
-	if (style.has_active_bg && style.bg_color == style.active_bg_color &&
-	    style.bg_color != pixel::packNative8(0, 0, 0, 255)) return {style.bg_color, 255};
 	// The native views draw no gradients. One flat colour stands in for a
 	// gradient that is all the background there is: text on it stays readable.
 	const auto &rare = gea::embedded::ui::rstyle(style);
@@ -92,16 +102,63 @@ BackgroundPaint backgroundPaint(const Node &node)
 	return {};
 }
 
+}  // namespace
+
+void notePress(int hitNode)
+{
+	using namespace gea::embedded::ui;
+	const Tree &tree = Tree::instance();
+	gPressedNode = -1;
+	// The element Input::pointerDown highlights.
+	for (int id = hitNode; id >= 0 && id < tree.nodeCount(); id = tree.node(id).parent) {
+		const Node &node = tree.node(id);
+		if (!node.style.has_active_bg && !(node.style.has_bg && isNativeButtonNodeType(node.type))) continue;
+		// It leaves one with a transparent background as it is.
+		if (!node.style.has_bg || node.style.bg_alpha > 0) gPressedNode = id;
+		return;
+	}
+}
+
+void noteRelease() { gPressedNode = -1; }
+
+BackgroundPaint backgroundPaint(const Node &node)
+{
+	if (!node.style.has_bg || StyleValues::hasTextBackgroundClip(node.style)) return {};
+	return flatBackground(node);
+}
+
+BackgroundPaint textPaint(const Node &node)
+{
+	using namespace gea::embedded::ui;
+	const BackgroundPaint text{node.style.text_color, node.style.text_alpha};
+	if (text.alpha == 255) return text;
+	const Tree &tree = Tree::instance();
+	for (const Node *element = &node;;) {
+		if (StyleValues::hasTextBackgroundClip(element->style)) {
+			const BackgroundPaint behind = flatBackground(*element);
+			BackdropColor out;
+			paintOver(out, behind.color, behind.alpha / 255.0);
+			paintOver(out, text.color, text.alpha / 255.0);
+			const auto channel = [](double value) { return static_cast<int>(std::lround(value * 255)); };
+			return {pixel::packNative8(channel(out.red), channel(out.green), channel(out.blue), 255),
+			        static_cast<std::uint8_t>(channel(out.alpha))};
+		}
+		if (isOutOfFlowPosition(element->style.position) || element->parent < 0 || element->parent >= tree.nodeCount())
+			return text;
+		element = &tree.node(element->parent);
+	}
+}
+
 bool mountedRootBackgroundColor(gea::framework::graphics::pixel::native_t *outColor)
 {
 	auto &tree = gea::embedded::ui::Tree::instance();
 	const int root = tree.mountedRoot();
 	if (root < 0 || root >= tree.nodeCount()) return false;
 
-	const auto &style = tree.node(root).style;
-	if (!style.has_bg) return false;
+	const BackgroundPaint paint = backgroundPaint(tree.node(root));
+	if (paint.alpha == 0) return false;
 
-	if (outColor) *outColor = style.bg_color;
+	if (outColor) *outColor = paint.color;
 	return true;
 }
 

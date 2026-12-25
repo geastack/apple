@@ -94,14 +94,17 @@ the generated `Info.plist`, as with `macos.json`. An app that uses
 
 A `.ttf` or `.otf` file that an `@font-face` rule names goes into the app
 bundle, and text in that rule's `font-family` is drawn with that file. The
-rule can be in a stylesheet of the app or in one the app imports from a
-package, with a `url()` relative to the stylesheet. Other formats in its `src`
+rule can be in a stylesheet of the app, in one the app imports from a package,
+or in one that either of them loads with a CSS `@import`, with a `url()`
+relative to the stylesheet. Other formats in its `src`
 list, a `.woff2` for one, are passed over. Up to `@geastack/core` 0.1.98 the
 framework knows only the families of the app's own stylesheets, and there a
 rule must name the `.ttf` or `.otf` first in `src`, in a path without
 percent-encoding. A family is drawn with its own rule's file even when several
 files share one family name inside (a file per weight): give each rule its own
-`font-family`. A variable font is drawn at its normal weight, 400. Font files
+`font-family`. When several rules declare one family, a single file draws all
+of its text: the one closest to normal weight and style, among those whose
+`unicode-range` has the Latin letters. A variable font is drawn at its normal weight, 400. Font files
 in the app's `assets/fonts` folder are bundled too, and a family no rule
 declares is looked up by name among them and the system's fonts.
 
@@ -169,7 +172,9 @@ CSS. Give the root no background, or a translucent one to dim the scene; an
 opaque root background covers the surface. While no root is mounted the
 surface has the window to itself, as before. A background, border or text
 colour with alpha (`rgba(...)`) is drawn translucent. Gradients are not drawn:
-a background that is only a gradient shows as one flat colour.
+a background that is only a gradient shows as one flat colour, and so does text
+that a gradient fills (`background-clip: text`). An `:active` background is
+drawn opaque.
 
 On an iPhone the surface fills the screen and the interface is laid out in the
 safe area; the background colour of the root, and of an overlay as large as the
@@ -178,7 +183,9 @@ map, say) gets those that land where the interface neither paints, scrolls nor
 listens for pointers, counting the elements around that point too. Listeners on
 the document or its body do not count, and do not hear a touch the extension
 takes. A view with `userInteractionEnabled` off, as the WebGL surface has, leaves every
-touch to the program.
+touch to the program. A tap that an extension takes still moves the focus out
+of a text field, which closes the keyboard. An extension may add views later
+too: the interface stays above them.
 
 ### tvOS: reading the Siri Remote
 

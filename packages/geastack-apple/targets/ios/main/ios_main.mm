@@ -735,7 +735,13 @@ int tvRemoteButtonForPress(UIPressType type)
 {
 	// Only the primary pointer (0) drives the single-point hardware touch state
 	// that polling apps read; every finger dispatches DOM-style touch events.
-	if (pointerId == 0) gea_ios_touch_set_state(touching ? 1 : 0, x, y);
+	if (pointerId == 0) {
+		gea_ios_touch_set_state(touching ? 1 : 0, x, y);
+		if (phase == gea::framework::events::TouchPhase::Down)
+			gea::ios::notePress(gea::embedded::ui::Tree::instance().hitTestNode(x, y));
+		else if (phase == gea::framework::events::TouchPhase::Up)
+			gea::ios::noteRelease();
+	}
 	gea::framework::events::Event event{};
 	event.type = gea::framework::events::EventType::Touch;
 	event.touchPhase = phase;
@@ -853,7 +859,7 @@ int tvRemoteButtonForPress(UIPressType type)
 
 @end
 
-@interface GeaAppDelegate : UIResponder <UIApplicationDelegate>
+@interface GeaAppDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) UIView *rootView;
 @property(nonatomic, strong) GeaDisplayView *displayView;
@@ -965,6 +971,47 @@ int tvRemoteButtonForPress(UIPressType type)
 	    [UIColor colorWithRed:color.red green:color.green blue:color.blue alpha:color.alpha].CGColor;
 }
 
+- (void)raiseDisplayView
+{
+	[self.rootView bringSubviewToFront:self.displayView];
+	if (self.safeAreaBackdrop) [self.rootView insertSubview:self.safeAreaBackdrop belowSubview:self.displayView];
+}
+
+#if !TARGET_OS_TV
+// A tap that goes to an extension's view never reaches the engine, which takes
+// the focus from a text field on a tap outside it: do so here, or the keyboard
+// stays up over a map. The view still gets the whole touch.
+- (void)watchTapsOnExtensions
+{
+	UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapOutsideInterface:)];
+	tap.cancelsTouchesInView = NO;
+	tap.delaysTouchesEnded = NO;
+	tap.delegate = self;
+	[self.rootView addGestureRecognizer:tap];
+}
+
+- (void)tapOutsideInterface:(UITapGestureRecognizer *)recognizer
+{
+	(void)recognizer;
+	gea::embedded::ui::Tree::instance().setActiveInput(-1);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch
+{
+	(void)recognizer;
+	return self.displayOverExtensions && gea::embedded::ui::Tree::instance().activeInputId() >= 0 &&
+	       ![touch.view isDescendantOfView:self.displayView];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other
+{
+	(void)recognizer;
+	(void)other;
+	return YES;
+}
+#endif
+
 // An app that draws through a host extension (a WebGL surface) and also mounts
 // a root gets the root's interface over the extension's picture: the display
 // view, which holds the root's native views, moves above the extensions'
@@ -979,12 +1026,15 @@ int tvRemoteButtonForPress(UIPressType type)
 		self.displayView.opaque = !over;
 		self.displayView.overExtensions = over;
 		if (over) {
-			[self.rootView bringSubviewToFront:self.displayView];
+			[self raiseDisplayView];
 		} else {
 			[self.rootView sendSubviewToBack:self.displayView];
 			[self.displayView setNeedsDisplay];
 		}
 		[self syncAppBackgroundColor];
+	} else if (over && self.rootView.subviews.lastObject != self.displayView) {
+		// An extension added a view since (a map the program asked for later).
+		[self raiseDisplayView];
 	}
 	// The native views are the picture. drawRect: draws nothing while they are
 	// up, so drop the full-window bitmap UIKit keeps for it (3840x2160 on an
@@ -1074,6 +1124,9 @@ int tvRemoteButtonForPress(UIPressType type)
 	const CGSize rootSize = self.rootView.bounds.size;
 	self.extensionLayout = CGSizeMake(rootSize.width, rootSize.height * viewportScale);
 	gea_uikit_host_attach((__bridge void *)self.rootView, rootSize.width, rootSize.height, viewportScale);
+#if !TARGET_OS_TV
+	if (gea_uikit_host_has_extensions()) [self watchTapsOnExtensions];
+#endif
 	const bool extensionsBegun = gea_uikit_host_begin_frame() != 0;
 	// Seed the timer clock with the frame clock before the program's top level
 	// runs: a setTimeout scheduled during init otherwise reads the host's

@@ -270,8 +270,9 @@ const hasGeneratedFonts = sources.some((entry) => path.basename(entry.file) === 
 const stagedFonts = findFontResources()
 let fontFaces
 try {
-  fontFaces = collectFontFaces({
+  fontFaces = await collectFontFaces({
     appRoot,
+    geaCore,
     moduleGraphPath: path.join(generatedDir, 'module-graph/gea-module-graph.json'),
     staged: [...stagedFonts, ...nativePackages.resources],
   })
@@ -453,6 +454,8 @@ function buildSettings(configuration) {
 				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = NO;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
+				GCC_PRECOMPILE_PREFIX_HEADER = NO;
+				GCC_PREFIX_HEADER = ${q(path.join(iosDir, 'main/gea_ios_prefix.h'))};
 				GCC_PREPROCESSOR_DEFINITIONS = (${preprocessorDefinitions.map(q).join(', ')});
 				HEADER_SEARCH_PATHS = (${includePaths.map(q).join(', ')});
 				INFOPLIST_FILE = ${q(plistOut)};

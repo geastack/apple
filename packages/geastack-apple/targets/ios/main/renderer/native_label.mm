@@ -122,18 +122,25 @@ void fitNativeButtonLabelIfNeeded(GeaNativeLabel *label)
 
 void applyTextProps(GeaNativeLabel *label, const gea::embedded::ui::Node &node, CGFloat scale)
 {
-	NSString *raw = NSStringFromText(node.text);
-	const CGFloat fontSize = std::max<CGFloat>(1.0, static_cast<CGFloat>(node.style.font_size > 0 ? node.style.font_size : 16) * scale);
-	UIColor *color = rgb565ToUIColor(node.style.text_color, node.style.text_alpha);
 	label.geaHostedByNativeButtonTitle = [label.superview isKindOfClass:[GeaNativeButton class]];
 	label.hidden = label.geaHostedByNativeButtonTitle;
-	label.textAlignment = textAlignmentForStyle(node.style.text_align);
-	if (node.style.font_id < 0) {
+	TextLook look = textLook(node, scale);
+	if (label->_shownLook == look) {
+		// The frame was set from the layout again. A new size draws by itself
+		// (UILabel's content mode is redraw).
+		fitNativeButtonLabelIfNeeded(label);
+		return;
+	}
+	label->_shownLook = look;
+	const CGFloat fontSize = look.fontSize;
+	UIColor *color = rgb565ToUIColor(look.color, look.alpha);
+	label.textAlignment = textAlignmentForStyle(look.align);
+	if (look.fontId < 0) {
 		label.geaUseBitmapFont = YES;
-		label.geaBitmapText = raw;
+		label.geaBitmapText = NSStringFromText(look.text);
 		label.geaBitmapColor = color;
 		label.geaBitmapGlyphScale = fontSize / gea::framework::graphics::BitmapFont8x16::kHeight;
-		label.geaBitmapTextDecoration = node.style.text_decoration;
+		label.geaBitmapTextDecoration = look.decoration;
 		label.attributedText = nil;
 		label.text = nil;
 		label.font = [UIFont systemFontOfSize:fontSize];
@@ -145,15 +152,7 @@ void applyTextProps(GeaNativeLabel *label, const gea::embedded::ui::Node &node, 
 	label.geaUseBitmapFont = NO;
 	label.geaBitmapText = nil;
 	label.geaBitmapColor = nil;
-	UIFont *font = gea::ios::fontForId(node.style.font_id, fontSize);
-	NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
-	paragraph.alignment = textAlignmentForStyle(node.style.text_align);
-	paragraph.lineBreakMode = NSLineBreakByWordWrapping;
-	NSMutableDictionary *attrs = textAttributes(font, color, node.style.text_decoration);
-	attrs[NSParagraphStyleAttributeName] = paragraph;
-	label.attributedText = [[NSAttributedString alloc] initWithString:raw attributes:attrs];
-	label.font = font;
-	label.textColor = color;
+	label.attributedText = attributedText(look);
 	fitNativeButtonLabelIfNeeded(label);
 	[label setNeedsDisplay];
 }

@@ -7,6 +7,8 @@
 
 #include <string_view>
 
+extern "C" void gea_ui_note_delegated_listener(int node, const char *type);
+
 namespace gea::ios {
 namespace {
 
@@ -52,6 +54,23 @@ bool paints(const Node &node)
 	       (uniformBorderWidth(node.style) > 0 && node.style.border_alpha > 0);
 }
 
+// Whether an element at the point paints there, the topmost or one below it.
+// The layout box is where the native view is. A box that scrolls is a view of
+// its own that takes its touches (GeaNativeScrollContainer).
+bool paintsAt(const Tree &tree, int id, int x, int y)
+{
+	const Node &node = tree.node(id);
+	const auto &style = node.style;
+	if (isStructuralNodeType(node.type) || style.display == 1 || style.opacity == 0 || style.pointer_events == 1) return false;
+	const bool inside = x >= node.layout.x && x < node.layout.x + node.layout.width &&
+	                    y >= node.layout.y && y < node.layout.y + node.layout.height;
+	if (inside && style.visibility == 0 && paints(node)) return true;
+	if (!inside && style.overflow) return false;
+	for (int child = node.first_child; child >= 0 && child < tree.nodeCount(); child = tree.node(child).next_sibling)
+		if (paintsAt(tree, child, x, y)) return true;
+	return false;
+}
+
 }  // namespace
 
 bool nodeClaimsTouch(int node)
@@ -68,9 +87,23 @@ bool nodeClaimsTouch(int node)
 	return painted;
 }
 
+bool interfacePaintsAt(int x, int y)
+{
+	const Tree &tree = Tree::instance();
+	const int root = tree.mountedRoot();
+	return root >= 0 && root < tree.nodeCount() && paintsAt(tree, root, x, y);
+}
+
 bool interfaceClaimsTouch(int x, int y)
 {
-	return nodeClaimsTouch(Tree::instance().hitTestNode(x, y));
+	return nodeClaimsTouch(Tree::instance().hitTestNode(x, y)) || interfacePaintsAt(x, y);
 }
 
 }  // namespace gea::ios
+
+extern "C" void gea_ios_note_jsx_listener(int node, const char *type)
+{
+	// The engine marks a node only for the types that press it. A handler for
+	// moves alone wants its touches as much.
+	gea_ui_note_delegated_listener(node, type && gea::ios::isPointerEventType(type) ? "click" : type);
+}

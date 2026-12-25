@@ -1,6 +1,7 @@
 #include "ios_renderer_internal.h"
 
 #include "display.h"
+#include "font_registry.h"
 #include "events.h"
 #include "pixel.h"
 #include "ui/tree_internal.h"
@@ -108,6 +109,31 @@ NSMutableDictionary *textAttributes(UIFont *font, UIColor *color, int textDecora
 	attrs[NSForegroundColorAttributeName] = color ?: UIColor.whiteColor;
 	addTextDecorationAttributes(attrs, textDecoration);
 	return attrs;
+}
+
+TextLook textLook(const gea::embedded::ui::Node &node, CGFloat scale)
+{
+	const BackgroundPaint paint = textPaint(node);
+	return {
+	    .text = node.text,
+	    .color = paint.color,
+	    .alpha = paint.alpha,
+	    .fontId = node.style.font_id,
+	    .align = node.style.text_align,
+	    .decoration = node.style.text_decoration,
+	    .fontSize = std::max<CGFloat>(1.0, static_cast<CGFloat>(node.style.font_size > 0 ? node.style.font_size : 16) * scale),
+	};
+}
+
+NSAttributedString *attributedText(const TextLook &look)
+{
+	NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+	paragraph.alignment = textAlignmentForStyle(look.align);
+	paragraph.lineBreakMode = NSLineBreakByWordWrapping;
+	NSMutableDictionary *attrs = textAttributes(gea::ios::fontForId(look.fontId, look.fontSize),
+	                                            rgb565ToUIColor(look.color, look.alpha), look.decoration);
+	attrs[NSParagraphStyleAttributeName] = paragraph;
+	return [[NSAttributedString alloc] initWithString:NSStringFromText(look.text) attributes:attrs];
 }
 
 }  // namespace gea::ios::renderer
