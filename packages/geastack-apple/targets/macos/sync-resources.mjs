@@ -2,6 +2,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { collectFontFaces } from '../shared/font-faces.mjs'
 import { windowConfigText } from './window-config.mjs'
 
 const args = process.argv.slice(2)
@@ -29,12 +30,12 @@ function fail(message) {
 const resourcesDir = path.resolve(value('--resources-dir') || '')
 const manifestPath = path.resolve(value('--manifest') || '')
 const configDir = value('--config-dir') ? path.resolve(value('--config-dir')) : ''
+// The last one is the app's own.
 const appDirs = values('--app-dir').map((item) => path.resolve(item))
 const sharedCssDirs = values('--shared-css-dir').map((item) => path.resolve(item))
-const moduleGraphs = values('--module-graph').map((item) => path.resolve(item))
 
 if (!value('--resources-dir') || !value('--manifest')) {
-  fail('usage: sync-resources.mjs --resources-dir <dir> --manifest <file> [--config-dir <dir>] [--app-dir <dir> ...] [--shared-css-dir <dir> ...] [--module-graph <gea-module-graph.json> ...]')
+  fail('usage: sync-resources.mjs --resources-dir <dir> --manifest <file> [--config-dir <dir>] [--app-dir <dir> ...] [--shared-css-dir <dir> ...] [--module-graph <gea-module-graph.json>] [--gea-core <dir>]')
 }
 
 fs.mkdirSync(resourcesDir, { recursive: true })
@@ -81,95 +82,20 @@ function isObject(item) {
   return typeof item === 'object' && item !== null && !Array.isArray(item)
 }
 
-// Every stylesheet the compiled app imports, from the module graph its build
-// wrote. This is the authority on which @font-face rules the app uses:
-// walking the app's own folder misses CSS reached through imports, such as a
-// workspace package of shared styles (import "../../shared").
-function moduleGraphCss(graphPath) {
-  let graph
-  try {
-    graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'))
-  } catch {
-    return []
-  }
-  const files = new Set()
-  const modules = isObject(graph) && Array.isArray(graph.modules) ? graph.modules : []
-  for (const module of modules) {
-    if (!isObject(module)) continue
-    const imports = Array.isArray(module.imports) ? module.imports.map((item) => (isObject(item) ? item.resolvedId : undefined)) : []
-    for (const id of [module.file, module.id, ...imports]) {
-      if (typeof id !== 'string') continue
-      const file = id.split(/[?#]/, 1)[0] ?? ''
-      if (file.endsWith('.css') && fs.existsSync(file) && fs.statSync(file).isFile()) files.add(file)
-    }
-  }
-  return [...files]
-}
-
-function walkCss(root, visit) {
-  if (!root || !fs.existsSync(root)) return
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'dist') continue
-    const full = path.join(root, entry.name)
-    if (entry.isDirectory()) walkCss(full, visit)
-    else if (entry.isFile() && entry.name.endsWith('.css')) visit(full)
-  }
-}
-
-// Match the build's historical first-source-wins behavior for basename
-// collisions, but keep an owned manifest so removed @font-face declarations do
+// The manifest names the fonts of the last build, so removed @font-face rules do
 // not leave stale resources in the app bundle.
-const desiredFonts = new Map()
-const desiredFontLicenses = new Map()
-// font-family (lowercased) -> every file its @font-face rules name, in order.
-// A family declared once per weight (Inter 400/500/600) keeps all of its
-// faces; the macOS font registry picks the face closest to the requested
-// weight. Before this only the first rule's file was kept, so every weight of
-// such a family rendered as the first one.
-const fontAliases = new Map()
-function visitCss(cssPath) {
-  const css = fs.readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  const facePattern = /@font-face\s*\{([^}]+)\}/gi
-  let face
-  while ((face = facePattern.exec(css)) !== null) {
-    const body = face[1] ?? ''
-    const source = body.match(/src\s*:\s*url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"']+))\s*\)/i)
-    if (!source) continue
-    const raw = (source[1] || source[2] || source[3] || '').trim()
-    if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith('data:')) continue
-    const clean = raw.split(/[?#]/, 1)[0] ?? ''
-    const resolved = path.resolve(path.dirname(cssPath), clean)
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) continue
-    const basename = path.basename(resolved)
-    const family = body.match(/(?:^|;)\s*font-family\s*:\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i)
-    const alias = (family?.[1] || family?.[2] || family?.[3] || '').trim().toLowerCase()
-    if (alias && (!desiredFonts.has(basename) || desiredFonts.get(basename) === resolved)) {
-      const files = fontAliases.get(alias) ?? []
-      if (!files.includes(basename)) files.push(basename)
-      fontAliases.set(alias, files)
-    }
-    if (!desiredFonts.has(basename)) desiredFonts.set(basename, resolved)
-    // The module graph may point to a staged font without its license.
-    // Accept a license from the original directory only for identical bytes.
-    const selected = desiredFonts.get(basename)
-    if (!desiredFontLicenses.has(`${basename}.license.txt`) &&
-        (selected === resolved || fs.readFileSync(selected).equals(fs.readFileSync(resolved)))) {
-      // Preserve licenses alongside packaged font bytes, using a font-specific
-      // name so independent families with OFL.txt cannot overwrite each other.
-      const familyName = path.parse(basename).name.split('-')[0]
-      for (const name of [`${familyName}-OFL.txt`, 'OFL.txt', 'LICENSE.txt', 'LICENSE']) {
-        const license = path.join(path.dirname(resolved), name)
-        if (fs.existsSync(license) && fs.statSync(license).isFile()) {
-          desiredFontLicenses.set(`${basename}.license.txt`, license)
-          break
-        }
-      }
-    }
-  }
-}
-
-for (const graph of moduleGraphs) for (const cssPath of moduleGraphCss(graph)) visitCss(cssPath)
-for (const root of [...appDirs, ...sharedCssDirs]) walkCss(root, visitCss)
+const { faces, files } = await collectFontFaces({
+  appRoot: appDirs.at(-1),
+  moduleGraphPath: value('--module-graph') && path.resolve(value('--module-graph')),
+  geaCore: value('--gea-core'),
+  sharedDirs: [...appDirs.slice(0, -1), ...sharedCssDirs],
+  everyFace: true,
+})
+const desiredFonts = new Map(files.map(({ file, name }) => [name, file]))
+const fontAliases = new Map(Object.entries(faces))
+// Preserve licenses alongside packaged font bytes, using a font-specific name
+// so independent families with OFL.txt cannot overwrite each other.
+const desiredFontLicenses = new Map(files.flatMap(({ name, license }) => (license ? [[`${name}.license.txt`, license]] : [])))
 
 let previousFonts = []
 try {

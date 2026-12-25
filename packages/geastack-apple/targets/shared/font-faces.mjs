@@ -1,6 +1,7 @@
-// The @font-face rules of an app's stylesheets, for an iOS or tvOS build: which
-// font file each family names, so the build can put the files in the bundle
-// and the host (main/font_registry.mm) can draw a family with its rule's file.
+// The @font-face rules of an app's stylesheets, for an iOS, tvOS or macOS build:
+// which font file each family names, so the build can put the files in the
+// bundle and the host (its main/font_registry.mm) can draw a family with its
+// rule's file.
 //
 // A rule is looked for in the stylesheets under the app's folder, in those the
 // module graph says the program imports, a package's for one, and in those all
@@ -176,6 +177,15 @@ function chooseFace(faces) {
   return equals.find(({ latin }) => latin) ?? equals[0]
 }
 
+// The rules of a family for a host that picks a file by weight: the chosen one
+// first, then those of other weights. Not those of another style or without
+// Latin: the host knows a file by its weight alone.
+function facesOfEveryWeight(faces) {
+  const chosen = chooseFace(faces)
+  const upright = (face) => face.distance < 10000
+  return [chosen, ...faces.filter((face) => face !== chosen && face.latin === chosen.latin && upright(face) === upright(chosen))]
+}
+
 function fontFacesOf(css, cssFile) {
   const faces = []
   for (const [, block] of css.matchAll(/@font-face\s*\{([^}]+)\}/gi)) {
@@ -201,16 +211,29 @@ function hashOf(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 }
 
+// The license beside a font file, or null: the family's own (`Inter-OFL.txt` for
+// `Inter-Bold.ttf`) before one for the whole folder. The bundle names it after
+// the font (`<font>.license.txt`), so that two families' OFL.txt do not collide.
+export function fontLicenseOf(file) {
+  const family = path.parse(file).name.split('-')[0]
+  return [`${family}-OFL.txt`, 'OFL.txt', 'LICENSE.txt', 'LICENSE'].map((name) => path.join(path.dirname(file), name)).find(isFile) ?? null
+}
+
 // {
 //   faces: { <family, lower case>: <its font file's name in the bundle> },
-//   files: [{ file: <font file>, name: <its name in the bundle> }],
+//   files: [{ file: <font file>, name: <its name in the bundle>, license: <its license file, if it has one> }],
 // }
 // `staged` lists the files that are already going into the bundle (the app's
 // assets/fonts, the packages' resources): a rule naming one of them adds no
 // second copy, and no other font takes its name. `geaCore` is the folder of
-// @geastack/core, whose Vite resolves an @import of a package.
-export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], geaCore = '' }) {
-  const own = cssFilesUnder(appRoot)
+// @geastack/core, whose Vite resolves an @import of a package. `sharedDirs` are
+// folders of stylesheets that count as imported ones. `everyFace` is for macOS,
+// which draws a family with the file nearest to the wanted weight: a family with
+// several files then has a list of names in `faces`, the regular one first. And
+// `files` has the file of every rule, since an app can also name a font file's
+// own family.
+export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], geaCore = '', sharedDirs = [], everyFace = false }) {
+  const own = appRoot ? cssFilesUnder(appRoot) : []
   const imported = []
   const seen = new Set(own)
   const add = (file) => {
@@ -219,7 +242,8 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
     imported.push(file)
   }
   moduleGraphCssFiles(moduleGraphPath).forEach(add)
-  const resolvePackageCss = packageCssResolver(appRoot, geaCore)
+  for (const dir of sharedDirs) cssFilesUnder(dir).forEach(add)
+  const resolvePackageCss = packageCssResolver(appRoot || process.cwd(), geaCore)
   // Family, lower case -> its rules, the app's own and the imported ones.
   const families = new Map()
   for (const [place, cssFiles] of [own, imported].entries()) {
@@ -259,7 +283,19 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
     return name
   }
   for (const [key, [ownFaces, importedFaces]] of families) {
-    faces[key] = bundledNameOf(chooseFace(ownFaces.length > 0 ? ownFaces : importedFaces).file)
+    const rules = ownFaces.length > 0 ? ownFaces : importedFaces
+    const names = (everyFace ? facesOfEveryWeight(rules) : [chooseFace(rules)]).map(({ file }) => bundledNameOf(file))
+    const unique = [...new Set(names)]
+    faces[key] = unique.length > 1 ? unique : unique[0]
+  }
+  if (everyFace) for (const [ownFaces, importedFaces] of families.values()) for (const { file } of [...ownFaces, ...importedFaces]) bundledNameOf(file)
+  // A stylesheet can name a staged copy of a font, without its license: then
+  // the license beside another rule's file counts, if that is the same font.
+  const named = [...families.values()].flat(2).map(({ file }) => file)
+  for (const entry of files) {
+    const isCopy = (file) => file && path.basename(file) === path.basename(entry.file) && hashOf(file) === hashOf(entry.file)
+    const license = fontLicenseOf(entry.file) ?? named.filter(isCopy).map(fontLicenseOf).find(Boolean)
+    if (license) entry.license = license
   }
   return { faces, files }
 }

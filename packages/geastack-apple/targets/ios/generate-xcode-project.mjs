@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { execFileSync } from 'node:child_process'
 
-import { collectFontFaces } from './font-faces.mjs'
+import { collectFontFaces } from '../shared/font-faces.mjs'
 import { readUikitNativePackages } from './native-packages.mjs'
 
 // The project is the directory this ran in -- the one being compiled, which is
@@ -219,6 +219,7 @@ const sources = [
   source(path.join(iosDir, 'main/ios_main.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_root_background.cpp')),
   source(path.join(iosDir, 'main/ios_touch_claim.cpp')),
+  source(path.join(iosDir, '../shared/pointer_claim.cpp')),
   ...rendererSources,
   source(path.join(iosDir, 'main/canvas_view.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/uikit_host.mm'), 'sourcecode.cpp.objcpp'),

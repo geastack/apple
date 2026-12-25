@@ -58,6 +58,7 @@ mkdir -p "$BUILD_DIR"
   "$GEA_ENGINE_DIR/ui/tree_events.cpp" \
   "$ROOT/targets/ios/main/ios_root_background.cpp" \
   "$ROOT/targets/ios/main/ios_touch_claim.cpp" \
+  "$ROOT/targets/shared/pointer_claim.cpp" \
   "$ROOT/targets/ios/test/test_ios_root_background_main.cpp" \
   -o "$BUILD_DIR/test_ios_root_background"
 

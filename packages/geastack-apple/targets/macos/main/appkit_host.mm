@@ -41,3 +41,5 @@ extern "C" void gea_appkit_host_layout(double width, double height, double scale
 		if (gExtensions[i]->layout) gExtensions[i]->layout(width, height, scale);
 	}
 }
+
+extern "C" int gea_appkit_host_has_extensions(void) { return gExtensionCount > 0; }
