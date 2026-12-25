@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -16,7 +17,7 @@ function fixture() {
   return { root, write }
 }
 
-test('an app gets the fonts of its own rules and of the stylesheets it imports from a package', () => {
+test('an app gets the fonts of its own rules and of the stylesheets it imports from a package', async () => {
   const { root, write } = fixture()
   try {
     const appRoot = path.join(root, 'app')
@@ -43,35 +44,35 @@ test('an app gets the fonts of its own rules and of the stylesheets it imports f
       ],
     }))
 
-    const { faces, files } = collectFontFaces({ appRoot, moduleGraphPath })
+    const { faces, files } = await collectFontFaces({ appRoot, moduleGraphPath })
     assert.deepEqual(faces, { own: 'Own.ttf', brand: 'Brand-Medium.ttf', 'brand bold': 'Brand-Bold.otf' })
     assert.deepEqual(files, [own, medium, bold].map((file) => ({ file, name: path.basename(file) })))
 
     // Without a module graph only the app's own rules are known.
-    assert.deepEqual(collectFontFaces({ appRoot, moduleGraphPath: path.join(root, 'none.json') }).faces, { own: 'Own.ttf' })
+    assert.deepEqual((await collectFontFaces({ appRoot, moduleGraphPath: path.join(root, 'none.json') })).faces, { own: 'Own.ttf' })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('a rule naming a file that is bundled already adds no second copy', () => {
+test('a rule naming a file that is bundled already adds no second copy', async () => {
   const { root, write } = fixture()
   try {
     const appRoot = path.join(root, 'app')
     const staged = write('app/assets/fonts/Own.ttf')
     write('app/src/app.css', "@font-face { font-family: 'Own'; src: url('../assets/fonts/Own.ttf'); }\n")
-    assert.deepEqual(collectFontFaces({ appRoot, staged: [staged] }), { faces: { own: 'Own.ttf' }, files: [] })
+    assert.deepEqual(await collectFontFaces({ appRoot, staged: [staged] }), { faces: { own: 'Own.ttf' }, files: [] })
 
     // The same font under another path, as two packages can bring it.
     write('app/other/own.ttf')
     write('app/src/other.css', "@font-face { font-family: 'Other'; src: url('../other/own.ttf'); }\n")
-    assert.deepEqual(collectFontFaces({ appRoot, staged: [staged] }), { faces: { own: 'Own.ttf', other: 'Own.ttf' }, files: [] })
+    assert.deepEqual(await collectFontFaces({ appRoot, staged: [staged] }), { faces: { own: 'Own.ttf', other: 'Own.ttf' }, files: [] })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('two fonts of one file name both go into the bundle', () => {
+test('two fonts of one file name both go into the bundle', async () => {
   const { root, write } = fixture()
   try {
     const appRoot = path.join(root, 'app')
@@ -85,7 +86,7 @@ test('two fonts of one file name both go into the bundle', () => {
       "@font-face { font-family: 'Inter Again'; src: url('inter/Regular.ttf'); }",
       '',
     ].join('\n'))
-    const { faces, files } = collectFontFaces({ appRoot, staged: [staged] })
+    const { faces, files } = await collectFontFaces({ appRoot, staged: [staged] })
     assert.match(faces.inter, /^Regular-[0-9a-f]{12}\.ttf$/)
     assert.match(faces.roboto, /^regular-[0-9a-f]{12}\.ttf$/)
     assert.equal(faces['inter again'], faces.inter)
@@ -97,7 +98,7 @@ test('two fonts of one file name both go into the bundle', () => {
   }
 })
 
-test('the usable file of a src list is found', () => {
+test('the usable file of a src list is found', async () => {
   const { root, write } = fixture()
   try {
     const appRoot = path.join(root, 'app')
@@ -112,9 +113,87 @@ test('the usable file of a src list is found', () => {
       @font-face { font-family: 'Folder'; src: url('fonts/folder.ttf'); }
       @font-face { font-family: 'Other Property'; --gea-font-source: url('fonts/a.ttf'); src: url('fonts/a.woff2'); }
     `)
-    assert.deepEqual(collectFontFaces({ appRoot }).faces, {
+    assert.deepEqual((await collectFontFaces({ appRoot })).faces, {
       list: 'a.ttf', encoded: 'My Font.ttf', percent: '100%.ttf', inline: 'b.otf', last: 'c.ttf',
     })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a family with several rules is drawn with its regular, Latin file', async () => {
+  const { root, write } = fixture()
+  try {
+    const appRoot = path.join(root, 'app')
+    for (const name of ['light', 'medium', 'bold', 'italic', 'cyrillic', 'latin', 'variable']) write(`app/${name}.ttf`, name)
+    write('app/fonts.css', `
+      @font-face { font-family: 'Brand'; font-weight: 700; src: url(bold.ttf); }
+      @font-face { font-family: 'Brand'; font-weight: 300; src: url(light.ttf); }
+      @font-face { font-family: 'Brand'; font-weight: 500; src: url(medium.ttf); }
+      @font-face { font-family: 'Slanted'; font-style: italic; src: url(italic.ttf); }
+      @font-face { font-family: 'Slanted'; font-weight: bold; src: url(bold.ttf); }
+      @font-face { font-family: 'Split'; src: url(cyrillic.ttf); unicode-range: U+0301, U+0400-045F; }
+      @font-face { font-family: 'Split'; src: url(latin.ttf); unicode-range: U+00??, U+2000-206F; }
+      @font-face { font-family: 'Range'; font-weight: 600 900; src: url(bold.ttf); }
+      @font-face { font-family: 'Range'; font-weight: 100 900; src: url(variable.ttf); }
+      @font-face { font-family: 'Only Bold'; font-weight: 700; src: url(bold.ttf); }
+      @font-face { font-family: 'Unreadable'; font-weight: 400; src: url(missing.ttf); }
+      @font-face { font-family: 'Unreadable'; font-weight: 700; src: url(bold.ttf); }
+    `)
+    const { faces, files } = await collectFontFaces({ appRoot })
+    assert.deepEqual(faces, {
+      brand: 'medium.ttf', slanted: 'bold.ttf', split: 'latin.ttf', range: 'variable.ttf', 'only bold': 'bold.ttf', unreadable: 'bold.ttf',
+    })
+    // The files no family is drawn with stay out of the bundle.
+    assert.deepEqual(files.map(({ name }) => name).sort(), ['bold.ttf', 'latin.ttf', 'medium.ttf', 'variable.ttf'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('stylesheets reached through @import are read', async () => {
+  const { root, write } = fixture()
+  try {
+    const appRoot = path.join(root, 'app')
+    write('app/src/app.css', [
+      "@import '../../ui/index.css';",
+      "@import url(plain/fonts.css);",
+      "@import 'https://example.test/web.css';",
+      "@import './missing.css';",
+      "@font-face { font-family: 'Own'; font-weight: 700; src: url(own.ttf); }",
+    ].join('\n'))
+    write('app/src/own.ttf', 'own')
+    // It imports the first one back: each stylesheet is read once.
+    write('ui/index.css', "@import'./fonts.css' layer(base);@import '../app/src/app.css';")
+    write('ui/fonts.css', "@font-face { font-family: 'Ui'; src: url(ui.ttf); } @font-face { font-family: 'Own'; src: url(ui.ttf); }")
+    write('ui/ui.ttf', 'ui')
+    write('app/node_modules/plain/fonts.css', "@font-face { font-family: 'Plain'; src: url(plain.ttf); }")
+    write('app/node_modules/plain/plain.ttf', 'plain')
+    // The app's own rule wins, though the imported one is more regular.
+    assert.deepEqual((await collectFontFaces({ appRoot })).faces, { own: 'own.ttf', ui: 'ui.ttf', plain: 'plain.ttf' })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// @geastack/core brings the Vite that knows a package's `style` export.
+let geaCore = process.env.GEA_CORE || ''
+try {
+  geaCore ||= path.dirname(createRequire(import.meta.url).resolve('@geastack/core/package.json'))
+} catch {
+  // Not installed beside this package.
+}
+
+test('an @import of a package follows its style export', { skip: !geaCore && '@geastack/core is not resolvable' }, async () => {
+  const { root, write } = fixture()
+  try {
+    const appRoot = path.join(root, 'app')
+    write('app/package.json', '{"name":"app"}')
+    write('app/app.css', "@import 'brand';")
+    write('app/node_modules/brand/package.json', JSON.stringify({ name: 'brand', exports: { '.': { style: './css/all.css' } } }))
+    write('app/node_modules/brand/css/all.css', "@font-face { font-family: 'Brand'; src: url(../brand.ttf); }")
+    write('app/node_modules/brand/brand.ttf', 'brand')
+    assert.deepEqual((await collectFontFaces({ appRoot, geaCore })).faces, { brand: 'brand.ttf' })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

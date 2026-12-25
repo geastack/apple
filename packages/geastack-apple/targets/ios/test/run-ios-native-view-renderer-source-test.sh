@@ -153,6 +153,18 @@ require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "[self.rootView bringSubviewToFront:self.displayView]" \
   "iOS should show a mounted root's native views over a host extension's surface"
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "self.rootView.subviews.lastObject != self.displayView" \
+  "iOS should keep the interface over a view that a host extension adds later"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "[self watchTapsOnExtensions]" \
+  "iOS should take the focus from a text field on a tap on a host extension's view"
+require_source "$ROOT/targets/ios/generate-xcode-project.mjs" \
+  "main/gea_ios_prefix.h" \
+  "iOS should record JSX pointer handlers with its own hook"
+require_source "$ROOT/targets/ios/main/renderer/native_label.mm" \
+  "label->_shownLook == look" \
+  "iOS should not draw an unchanged label again on every frame"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "self.displayOverExtensions ? UIColor.clearColor : color" \
   "iOS should keep the display view clear over a host extension's surface"
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
@@ -171,7 +183,7 @@ require_source "$ROOT/targets/ios/main/renderer/view_reconciler.mm" \
   "rgb565ToUIColor(node.style.border_color, node.style.border_alpha)" \
   "iOS native views should draw a translucent border colour translucent"
 require_source "$ROOT/targets/ios/main/renderer/native_label.mm" \
-  "rgb565ToUIColor(node.style.text_color, node.style.text_alpha)" \
+  "rgb565ToUIColor(look.color, look.alpha)" \
   "iOS native text should draw a translucent colour translucent"
 require_source "$ROOT/targets/ios/main/canvas_view.mm" \
   "Tree::instance().canvas" \

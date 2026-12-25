@@ -18,6 +18,19 @@ struct BackgroundPaint {
 
 BackgroundPaint backgroundPaint(const gea::embedded::ui::Node &node);
 
+// The colour of an element's text. In an element with `background-clip: text`
+// that is the text's own colour over the background, which the element's view
+// does not draw then.
+BackgroundPaint textPaint(const gea::embedded::ui::Node &node);
+
+// The host's touches, so that backgroundPaint() knows an `:active` background
+// from a transparent one: the engine stores no alpha for either. Call notePress
+// with the element under the touch before the engine gets the touch, and
+// noteRelease when it ends.
+void notePress(int hitNode);
+void noteRelease();
+
+// The colour behind the whole app, opaque; false when the root paints none.
 bool mountedRootBackgroundColor(gea::framework::graphics::pixel::native_t *outColor);
 
 // 0 to 1, not premultiplied.

@@ -2,14 +2,39 @@
 
 #import <UIKit/UIKit.h>
 
+#include "ios_root_background.h"
 #include "ui/node_model.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 @class GeaCanvasView;
 
-@interface GeaNativeLabel : UILabel
+namespace gea::ios::renderer {
+
+// All that the drawing of a text depends on, but the size of its view. The tree
+// is synced on every frame and setting a label's text draws it again, so a view
+// keeps the look it shows and is left alone while that stays the same.
+struct TextLook {
+	std::string text;
+	gea::framework::graphics::pixel::native_t color = 0;
+	std::uint8_t alpha = 0;
+	int fontId = 0;
+	int align = 0;
+	int decoration = 0;
+	CGFloat fontSize = 0;
+	bool operator==(const TextLook &) const = default;
+};
+
+TextLook textLook(const gea::embedded::ui::Node &node, CGFloat scale);
+
+}  // namespace gea::ios::renderer
+
+@interface GeaNativeLabel : UILabel {
+@public
+	std::optional<gea::ios::renderer::TextLook> _shownLook;
+}
 @property(nonatomic, assign) BOOL geaUseBitmapFont;
 @property(nonatomic, copy) NSString *geaBitmapText;
 @property(nonatomic, strong) UIColor *geaBitmapColor;
@@ -18,7 +43,10 @@
 @property(nonatomic, assign) BOOL geaHostedByNativeButtonTitle;
 @end
 
-@interface GeaNativeButton : UIButton
+@interface GeaNativeButton : UIButton {
+@public
+	std::optional<gea::ios::renderer::TextLook> _shownTitle;
+}
 @property(nonatomic, assign) int nodeId;
 - (void)handleTouchDown:(id)sender;
 - (void)handleTouchDrag:(id)sender;
@@ -50,6 +78,7 @@ NSMutableDictionary<NSNumber *, UIView *> *nodeIdToView();
 NSString *NSStringFromText(const std::string &value);
 NSTextAlignment textAlignmentForStyle(int align);
 NSMutableDictionary *textAttributes(UIFont *font, UIColor *color, int textDecoration);
+NSAttributedString *attributedText(const TextLook &look);
 
 void applyTextProps(GeaNativeLabel *label, const gea::embedded::ui::Node &node, CGFloat scale);
 void applyButtonProps(GeaNativeButton *button, const gea::embedded::ui::Node &node, int nodeId, CGFloat scale);

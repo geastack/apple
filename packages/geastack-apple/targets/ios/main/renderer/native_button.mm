@@ -1,7 +1,6 @@
 #include "ios_renderer_internal.h"
 
 #include "events.h"
-#include "font_registry.h"
 #include "ui/tree_internal.h"
 
 #include <algorithm>
@@ -74,6 +73,7 @@ extern "C" void gea_ios_touch_set_state(int touching, int x, int y);
 	const int x = static_cast<int>(std::lround(point.x));
 	const int y = static_cast<int>(std::lround(point.y));
 	[self setNativeTouchState:YES];
+	gea::ios::notePress(tree.hitTestNode(x, y));
 	tree.pointerDown(x, y);
 	[self dispatchPointerEvent:gea::framework::events::PointerEventType::TouchStart activeTouch:YES];
 }
@@ -98,6 +98,7 @@ extern "C" void gea_ios_touch_set_state(int touching, int x, int y);
 	if (self.nodeId >= tree.nodeCount()) return;
 	[self setNativeTouchState:NO];
 	tree.pointerUp();
+	gea::ios::noteRelease();
 	[self dispatchPointerEvent:gea::framework::events::PointerEventType::TouchEnd activeTouch:NO];
 	if (inside) {
 		[self dispatchPointerEvent:gea::framework::events::PointerEventType::Click activeTouch:NO];
@@ -140,20 +141,6 @@ const gea::embedded::ui::Node *firstVisibleTextChild(int nodeId)
 	return nullptr;
 }
 
-NSAttributedString *attributedTitleForTextChild(const gea::embedded::ui::Node &textNode, CGFloat scale)
-{
-	NSString *raw = NSStringFromText(textNode.text);
-	const CGFloat fontSize = std::max<CGFloat>(1.0, static_cast<CGFloat>(textNode.style.font_size > 0 ? textNode.style.font_size : 16) * scale);
-	UIFont *font = gea::ios::fontForId(textNode.style.font_id, fontSize);
-	UIColor *color = rgb565ToUIColor(textNode.style.text_color, textNode.style.text_alpha);
-	NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
-	paragraph.alignment = textAlignmentForStyle(textNode.style.text_align);
-	paragraph.lineBreakMode = NSLineBreakByWordWrapping;
-	NSMutableDictionary *attrs = textAttributes(font, color, textNode.style.text_decoration);
-	attrs[NSParagraphStyleAttributeName] = paragraph;
-	return [[NSAttributedString alloc] initWithString:raw attributes:attrs];
-}
-
 }  // namespace
 
 void applyButtonProps(GeaNativeButton *button, const gea::embedded::ui::Node &node, int nodeId, CGFloat scale)
@@ -169,10 +156,15 @@ void applyButtonProps(GeaNativeButton *button, const gea::embedded::ui::Node &no
 	const gea::embedded::ui::Node *titleNode = firstVisibleTextChild(nodeId);
 	if (titleNode && !titleNode->text.empty()) {
 		button.titleLabel.hidden = NO;
-		[button setAttributedTitle:attributedTitleForTextChild(*titleNode, scale) forState:UIControlStateNormal];
+		TextLook look = textLook(*titleNode, scale);
+		if (button->_shownTitle == look) return;
+		[button setAttributedTitle:attributedText(look) forState:UIControlStateNormal];
+		button->_shownTitle = std::move(look);
 	} else {
 		button.titleLabel.hidden = YES;
+		if (!button->_shownTitle) return;
 		[button setAttributedTitle:nil forState:UIControlStateNormal];
+		button->_shownTitle.reset();
 	}
 }
 
