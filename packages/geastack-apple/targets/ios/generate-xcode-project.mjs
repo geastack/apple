@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { execFileSync } from 'node:child_process'
 
+import { collectFontFaces } from '../shared/font-faces.mjs'
 import { readUikitNativePackages } from './native-packages.mjs'
 
 // The project is the directory this ran in -- the one being compiled, which is
@@ -217,6 +218,8 @@ const appNativeSources = [...new Map([
 const sources = [
   source(path.join(iosDir, 'main/ios_main.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/ios_root_background.cpp')),
+  source(path.join(iosDir, 'main/ios_touch_claim.cpp')),
+  source(path.join(iosDir, '../shared/pointer_claim.cpp')),
   ...rendererSources,
   source(path.join(iosDir, 'main/canvas_view.mm'), 'sourcecode.cpp.objcpp'),
   source(path.join(iosDir, 'main/uikit_host.mm'), 'sourcecode.cpp.objcpp'),
@@ -262,8 +265,36 @@ const assetsGenerated = source(path.join(generatedDir, 'gea_embedded_assets_gene
 if (existing(assetsGenerated)) sources.push(assetsGenerated)
 const hasGeneratedFonts = sources.some((entry) => path.basename(entry.file) === 'gea_embedded_font_generated.cpp')
 
+// The app's @font-face rules: their font files go into the bundle beside those
+// of assets/fonts, with the family each one draws (GeaFontFaces.json, read by
+// main/font_registry.mm).
+const stagedFonts = findFontResources()
+let fontFaces
+try {
+  fontFaces = await collectFontFaces({
+    appRoot,
+    geaCore,
+    moduleGraphPath: path.join(generatedDir, 'module-graph/gea-module-graph.json'),
+    staged: [...stagedFonts, ...nativePackages.resources],
+  })
+} catch (error) {
+  fail(error.message)
+}
+// A font whose file name another bundled file has goes in under a name of its
+// own, as a copy: Xcode takes a resource's name from its path.
+const renamedFontDir = path.join(generatedDir, 'font-faces')
+fs.rmSync(renamedFontDir, { recursive: true, force: true })
+const faceFonts = fontFaces.files.map(({ file, name }) => {
+  if (name === path.basename(file)) return file
+  fs.mkdirSync(renamedFontDir, { recursive: true })
+  const copy = path.join(renamedFontDir, name)
+  fs.copyFileSync(file, copy)
+  return copy
+})
+const fontFacesFile = path.join(generatedDir, 'GeaFontFaces.json')
+fs.writeFileSync(fontFacesFile, `${JSON.stringify(fontFaces.faces, null, 2)}\n`)
 // Plain files copied into the bundle: fonts, and the packages' resources (license notices).
-const fontResources = [...findFontResources(), ...nativePackages.resources].map((file) => resource(file))
+const fontResources = [...stagedFonts, ...faceFonts, fontFacesFile, ...nativePackages.resources].map((file) => resource(file))
 // Each nativeResources destination becomes a folder of the same name in the
 // bundle: stage them under the generated directory, then reference the folders.
 const nativeResourceDir = path.join(generatedDir, 'native-resources')
@@ -424,6 +455,8 @@ function buildSettings(configuration) {
 				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = NO;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
+				GCC_PRECOMPILE_PREFIX_HEADER = NO;
+				GCC_PREFIX_HEADER = ${q(path.join(iosDir, 'main/gea_ios_prefix.h'))};
 				GCC_PREPROCESSOR_DEFINITIONS = (${preprocessorDefinitions.map(q).join(', ')});
 				HEADER_SEARCH_PATHS = (${includePaths.map(q).join(', ')});
 				INFOPLIST_FILE = ${q(plistOut)};

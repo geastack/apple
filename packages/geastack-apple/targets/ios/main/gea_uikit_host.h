@@ -26,7 +26,9 @@ typedef struct gea_uikit_host_extension {
 	const char *name;  // for diagnostics
 	// Once, after the window's root view exists and before the app's top level
 	// runs. `rootView` is the root UIView (a bridged UIView *): an extension adds
-	// its own subviews to it. Returning zero logs an error naming the extension.
+	// its own subviews to it, here or later: while the program has a root mounted,
+	// the host keeps the root's interface above them. Returning zero logs an
+	// error naming the extension.
 	int (*attach)(void *rootView, double width, double height, double scale);
 	// The root view's size or scale changed.
 	void (*layout)(double width, double height, double scale);
@@ -47,7 +49,8 @@ void gea_uikit_host_layout(double width, double height, double scale);
 // must follow a nonzero return.
 int gea_uikit_host_begin_frame(void);
 void gea_uikit_host_end_frame(void);
-// Whether any extension is registered (the host then leaves the window to it).
+// Whether any extension is registered (the host then leaves the window to it,
+// but for the interface of a mounted root).
 int gea_uikit_host_has_extensions(void);
 
 #ifdef __cplusplus

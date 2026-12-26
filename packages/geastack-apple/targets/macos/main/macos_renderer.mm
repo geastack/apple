@@ -4,6 +4,7 @@
 // umbrella header only pulls it in when modules are off — import it directly.
 #import <CoreImage/CoreImage.h>
 
+#include "macos_extension_views.h"
 #include "macos_renderer.h"
 #include "ui/selector.h"
 #include "ui/control_commit.h"
@@ -791,6 +792,8 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
 	if (!root || !root.window) return YES;
 	const NSPoint p = [root convertPoint:event.locationInWindow fromView:nil];
 	NSView *hit = gea::macos::hitTestInRoot(root, p);
+	// The view of a host extension gets its presses itself.
+	if (gea::macos::isExtensionHit(root, hit)) return NO;
 	for (NSView *v = hit; v != nil; v = v.superview) {
 		// Native controls own their tracking loops and dispatch their own actions.
 		// Recognizing a root press as well steals drags, menu tracking and repeats.

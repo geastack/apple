@@ -22,6 +22,7 @@
 #include "image.h"
 #include "ios_renderer.h"
 #include "ios_root_background.h"
+#include "ios_touch_claim.h"
 #include "pixel.h"
 #include "ui/tree_internal.h"
 
@@ -54,16 +55,17 @@ void registerCameraSurface();
 
 namespace {
 
-UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color)
+UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color, std::uint8_t alpha = 255)
 {
 	// Style colours are native pixels (RGBA8888 on iOS) — unpack full 8-bit
-	// channels so native UIKit views render true colour, not 565-quantized.
+	// channels so native UIKit views render true colour, not 565-quantized. The
+	// style keeps the CSS alpha beside the colour (255 = opaque).
 	int r, g, b, a;
 	gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
 	return [UIColor colorWithRed:static_cast<CGFloat>(r) / 255.0
 	                       green:static_cast<CGFloat>(g) / 255.0
 	                        blue:static_cast<CGFloat>(b) / 255.0
-	                       alpha:1.0];
+	                       alpha:static_cast<CGFloat>(alpha) / 255.0];
 }
 
 NSString *NSStringFromAttr(const char *value)
@@ -435,7 +437,49 @@ int tvRemoteButtonForPress(UIPressType type)
 
 @interface GeaDisplayView : UIView
 @property(nonatomic, strong) NSMapTable<UITouch *, NSNumber *> *touchPointerIds;
+// Above the host extensions' surfaces (GeaAppDelegate.displayOverExtensions).
+@property(nonatomic, assign) BOOL overExtensions;
 - (void)syncNativeTextInputs;
+@end
+
+// The interface's background around the safe area, over a host extension's
+// surface. The surface fills the window and the interface only the safe area,
+// so without this an interface that dims the picture leaves bright strips at
+// the notch and the home indicator.
+@interface GeaSafeAreaBackdropView : UIView
+@property(nonatomic, assign) CGRect safeFrame;
+@end
+
+@implementation GeaSafeAreaBackdropView
+
++ (Class)layerClass
+{
+	return CAShapeLayer.class;
+}
+
+- (void)setSafeFrame:(CGRect)safeFrame
+{
+	if (CGRectEqualToRect(safeFrame, _safeFrame)) return;
+	_safeFrame = safeFrame;
+	[self setNeedsLayout];
+}
+
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	// Everything but the safe area, so the two backgrounds never overlap.
+	UIBezierPath *path = [UIBezierPath bezierPathWithRect:self.bounds];
+	[path appendPath:[UIBezierPath bezierPathWithRect:CGRectIntersection(self.bounds, self.safeFrame)]];
+	auto *shape = static_cast<CAShapeLayer *>(self.layer);
+	shape.fillRule = kCAFillRuleEvenOdd;
+	shape.path = path.CGPath;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event
+{
+	return [super pointInside:point withEvent:event] && !CGRectContainsPoint(self.safeFrame, point);
+}
+
 @end
 
 @implementation GeaDisplayView
@@ -574,9 +618,10 @@ int tvRemoteButtonForPress(UIPressType type)
 		field.hidden = (node.style.display == 1 || node.style.opacity == 0 || w <= 0 || h <= 0);
 		field.userInteractionEnabled = !field.hidden;
 		field.alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
-		field.backgroundColor = node.style.has_bg ? rgb565ToUIColor(node.style.bg_color) : UIColor.clearColor;
+		const gea::ios::BackgroundPaint background = gea::ios::backgroundPaint(node);
+		field.backgroundColor = background.alpha > 0 ? rgb565ToUIColor(background.color, background.alpha) : UIColor.clearColor;
 		field.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, gea::embedded::ui::uniformBorderWidth(node.style))) * canvasScale;
-		field.layer.borderColor = rgb565ToUIColor(node.style.border_color).CGColor;
+		field.layer.borderColor = rgb565ToUIColor(node.style.border_color, node.style.border_alpha).CGColor;
 		const int tl = std::max<int>(0, node.style.border_radius[0]);
 		const int tr = std::max<int>(0, node.style.border_radius[1]);
 		const int br = std::max<int>(0, node.style.border_radius[2]);
@@ -587,7 +632,7 @@ int tvRemoteButtonForPress(UIPressType type)
 		field.layer.cornerRadius = radius * canvasScale;
 		field.layer.masksToBounds = field.layer.cornerRadius > 0;
 		const CGFloat fontSize = std::max<CGFloat>(1.0, static_cast<CGFloat>(node.style.font_size > 0 ? node.style.font_size : 16) * canvasScale);
-		field.textColor = rgb565ToUIColor(node.style.text_color);
+		field.textColor = rgb565ToUIColor(node.style.text_color, node.style.text_alpha);
 		field.font = gea::ios::fontForId(node.style.font_id, fontSize);
 		field.textAlignment = textAlignmentForStyle(node.style.text_align);
 		NSMutableDictionary *textAttrs = textAttributes(field.font, field.textColor, node.style.text_decoration);
@@ -646,6 +691,23 @@ int tvRemoteButtonForPress(UIPressType type)
 		[field removeFromSuperview];
 		[fields removeObjectForKey:key];
 	}
+}
+
+// Over a host extension's surface, a touch where the interface has nothing goes
+// to an extension's view that takes touches (a map, a drawing surface). An
+// extension's view that takes none (the WebGL surface) leaves the touch here,
+// where the program's own listeners, on the document for one, still hear it.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+{
+	UIView *hit = [super hitTest:point withEvent:event];
+	if (hit != self || !self.overExtensions) return hit;
+	const CGPoint native = [self nativePointForViewPoint:point];
+	if (gea::ios::interfaceClaimsTouch([self clampedTouchX:native.x], [self clampedTouchY:native.y])) return self;
+	for (UIView *below in self.superview.subviews) {
+		if (below == self) break;
+		if ([below hitTest:[self convertPoint:point toView:below] withEvent:event]) return nil;
+	}
+	return self;
 }
 
 - (int)pointerIdForTouch:(UITouch *)touch assignIfAbsent:(BOOL)assign
@@ -791,7 +853,7 @@ int tvRemoteButtonForPress(UIPressType type)
 
 @end
 
-@interface GeaAppDelegate : UIResponder <UIApplicationDelegate>
+@interface GeaAppDelegate : UIResponder <UIApplicationDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) UIView *rootView;
 @property(nonatomic, strong) GeaDisplayView *displayView;
@@ -806,6 +868,11 @@ int tvRemoteButtonForPress(UIPressType type)
 // Apple TV 4K), which an app drawing through a host extension, or through
 // native views, never shows.
 @property(nonatomic, assign) std::uint32_t displayedGeneration;
+// The display view is above the host extensions' surfaces, showing the mounted
+// root's native views over them (layerDisplayViewForExtensions).
+@property(nonatomic, assign) BOOL displayOverExtensions;
+// Under the display view while it is over the extensions' surfaces.
+@property(nonatomic, strong) GeaSafeAreaBackdropView *safeAreaBackdrop;
 - (void)installNativeRootView:(UIView *)view;
 @end
 
@@ -872,7 +939,101 @@ int tvRemoteButtonForPress(UIPressType type)
 	UIColor *color = gea::ios::mountedRootBackgroundColor(&rootColor) ? rgb565ToUIColor(rootColor) : UIColor.blackColor;
 	self.window.backgroundColor = color;
 	self.rootView.backgroundColor = color;
-	self.displayView.backgroundColor = color;
+	// Over an extension's surface the view is clear: the root's own view carries
+	// its background, and the surface shows wherever the interface paints nothing.
+	self.displayView.backgroundColor = self.displayOverExtensions ? UIColor.clearColor : color;
+	[self syncSafeAreaBackdrop];
+}
+
+- (void)syncSafeAreaBackdrop
+{
+	gea::ios::BackdropColor color;
+	if (self.displayOverExtensions && !self.nativeRootView &&
+	    !CGRectEqualToRect(self.displayView.frame, self.rootView.bounds)) color = gea::ios::interfaceBackdrop();
+	if (color.alpha <= 0) {
+		self.safeAreaBackdrop.hidden = YES;
+		return;
+	}
+	if (!self.safeAreaBackdrop) {
+		self.safeAreaBackdrop = [[GeaSafeAreaBackdropView alloc] initWithFrame:self.rootView.bounds];
+		self.safeAreaBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+		[self.rootView insertSubview:self.safeAreaBackdrop belowSubview:self.displayView];
+	}
+	self.safeAreaBackdrop.hidden = NO;
+	self.safeAreaBackdrop.safeFrame = self.displayView.frame;
+	static_cast<CAShapeLayer *>(self.safeAreaBackdrop.layer).fillColor =
+	    [UIColor colorWithRed:color.red green:color.green blue:color.blue alpha:color.alpha].CGColor;
+}
+
+- (void)raiseDisplayView
+{
+	[self.rootView bringSubviewToFront:self.displayView];
+	if (self.safeAreaBackdrop) [self.rootView insertSubview:self.safeAreaBackdrop belowSubview:self.displayView];
+}
+
+#if !TARGET_OS_TV
+// A tap that goes to an extension's view never reaches the engine, which takes
+// the focus from a text field on a tap outside it: do so here, or the keyboard
+// stays up over a map. The view still gets the whole touch.
+- (void)watchTapsOnExtensions
+{
+	UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapOutsideInterface:)];
+	tap.cancelsTouchesInView = NO;
+	tap.delaysTouchesEnded = NO;
+	tap.delegate = self;
+	[self.rootView addGestureRecognizer:tap];
+}
+
+- (void)tapOutsideInterface:(UITapGestureRecognizer *)recognizer
+{
+	(void)recognizer;
+	gea::embedded::ui::Tree::instance().setActiveInput(-1);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch
+{
+	(void)recognizer;
+	return self.displayOverExtensions && gea::embedded::ui::Tree::instance().activeInputId() >= 0 &&
+	       ![touch.view isDescendantOfView:self.displayView];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other
+{
+	(void)recognizer;
+	(void)other;
+	return YES;
+}
+#endif
+
+// An app that draws through a host extension (a WebGL surface) and also mounts
+// a root gets the root's interface over the extension's picture: the display
+// view, which holds the root's native views, moves above the extensions'
+// surfaces and turns clear. With no root to show it goes back under them,
+// where an app that draws everything through its extension never sees it.
+- (void)layerDisplayViewForExtensions
+{
+	if (!gea_uikit_host_has_extensions() || self.nativeRootView) return;
+	const BOOL over = gea::ios::IosRenderer::instance().hasNativeTree();
+	if (over != self.displayOverExtensions) {
+		self.displayOverExtensions = over;
+		self.displayView.opaque = !over;
+		self.displayView.overExtensions = over;
+		if (over) {
+			[self raiseDisplayView];
+		} else {
+			[self.rootView sendSubviewToBack:self.displayView];
+			[self.displayView setNeedsDisplay];
+		}
+		[self syncAppBackgroundColor];
+	} else if (over && self.rootView.subviews.lastObject != self.displayView) {
+		// An extension added a view since (a map the program asked for later).
+		[self raiseDisplayView];
+	}
+	// The native views are the picture. drawRect: draws nothing while they are
+	// up, so drop the full-window bitmap UIKit keeps for it (3840x2160 on an
+	// Apple TV 4K), which would otherwise be blended over the surface each frame.
+	if (over && self.displayView.layer.contents) self.displayView.layer.contents = nil;
 }
 
 // Apps linked against the iOS/tvOS 27 SDKs must adopt the scene lifecycle:
@@ -957,6 +1118,9 @@ int tvRemoteButtonForPress(UIPressType type)
 	const CGSize rootSize = self.rootView.bounds.size;
 	self.extensionLayout = CGSizeMake(rootSize.width, rootSize.height * viewportScale);
 	gea_uikit_host_attach((__bridge void *)self.rootView, rootSize.width, rootSize.height, viewportScale);
+#if !TARGET_OS_TV
+	if (gea_uikit_host_has_extensions()) [self watchTapsOnExtensions];
+#endif
 	const bool extensionsBegun = gea_uikit_host_begin_frame() != 0;
 	// Seed the timer clock with the frame clock before the program's top level
 	// runs: a setTimeout scheduled during init otherwise reads the host's
@@ -1061,10 +1225,12 @@ int tvRemoteButtonForPress(UIPressType type)
 			renderer.sync(self.displayView, root);
 			[self.displayView syncNativeTextInputs];
 		}
+		[self layerDisplayViewForExtensions];
 		const std::uint32_t generation = gea_ios_display_presented_generation();
 		if (generation != self.displayedGeneration) {
 			self.displayedGeneration = generation;
-			[self.displayView setNeedsDisplay];
+			// Over an extension's surface there is nothing to draw (see above).
+			if (!self.displayOverExtensions) [self.displayView setNeedsDisplay];
 		}
 	}
 }

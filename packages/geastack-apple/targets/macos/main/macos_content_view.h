@@ -1,6 +1,7 @@
 #pragma once
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
+#include "macos_extension_views.h"
 
 // The flat content view a Gea root renders into: the main window's (implemented
 // in macos_main.mm) and the content view of every `<window>` (macos_windows.mm).
@@ -16,5 +17,8 @@
 @property(nonatomic,strong) NSTrackingArea *geaPointerTracking;
 // The `<window>` node this view hosts, or -1 for the main window's view.
 @property(nonatomic) int geaHostedRoot;
+// Set while an extension's view is put below the interface: NSView's two
+// addSubview methods call each other.
+@property(nonatomic) BOOL geaPlacingView;
 - (void)geaPollGamepad;
 @end

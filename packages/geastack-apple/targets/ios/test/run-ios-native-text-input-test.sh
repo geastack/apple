@@ -83,7 +83,7 @@ require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "Tree::instance().setActiveInput(_nodeId)" \
   "native iOS input focus should update the framework active input"
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
-  "field.backgroundColor = node.style.has_bg" \
+  "field.backgroundColor = background.alpha > 0" \
   "native iOS input fields should receive input background styles"
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "field.layer.borderWidth" \

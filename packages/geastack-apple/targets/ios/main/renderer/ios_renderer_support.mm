@@ -1,6 +1,7 @@
 #include "ios_renderer_internal.h"
 
 #include "display.h"
+#include "font_registry.h"
 #include "events.h"
 #include "pixel.h"
 #include "ui/tree_internal.h"
@@ -14,16 +15,18 @@ extern "C" void gea_ios_touch_set_state(int touching, int x, int y);
 
 namespace gea::ios::renderer {
 
-UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color)
+UIColor *rgb565ToUIColor(gea::framework::graphics::pixel::native_t color, std::uint8_t alpha)
 {
 	// Style colours are native pixels (RGBA8888 on iOS) — unpack the full 8-bit
-	// channels so native UIKit views render true colour, not 565-quantized.
+	// channels so native UIKit views render true colour, not 565-quantized. The
+	// pixel carries no CSS alpha: the style keeps it beside the colour
+	// (bg_alpha, border_alpha, text_alpha; 255 = opaque).
 	int r, g, b, a;
 	gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
 	return [UIColor colorWithRed:static_cast<CGFloat>(r) / 255.0
 	                       green:static_cast<CGFloat>(g) / 255.0
 	                        blue:static_cast<CGFloat>(b) / 255.0
-	                       alpha:1.0];
+	                       alpha:static_cast<CGFloat>(alpha) / 255.0];
 }
 
 CGFloat canvasScaleForView(UIView *view)
@@ -106,6 +109,31 @@ NSMutableDictionary *textAttributes(UIFont *font, UIColor *color, int textDecora
 	attrs[NSForegroundColorAttributeName] = color ?: UIColor.whiteColor;
 	addTextDecorationAttributes(attrs, textDecoration);
 	return attrs;
+}
+
+TextLook textLook(const gea::embedded::ui::Node &node, CGFloat scale)
+{
+	const BackgroundPaint paint = textPaint(node);
+	return {
+	    .text = node.text,
+	    .color = paint.color,
+	    .alpha = paint.alpha,
+	    .fontId = node.style.font_id,
+	    .align = node.style.text_align,
+	    .decoration = node.style.text_decoration,
+	    .fontSize = std::max<CGFloat>(1.0, static_cast<CGFloat>(node.style.font_size > 0 ? node.style.font_size : 16) * scale),
+	};
+}
+
+NSAttributedString *attributedText(const TextLook &look)
+{
+	NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+	paragraph.alignment = textAlignmentForStyle(look.align);
+	paragraph.lineBreakMode = NSLineBreakByWordWrapping;
+	NSMutableDictionary *attrs = textAttributes(gea::ios::fontForId(look.fontId, look.fontSize),
+	                                            rgb565ToUIColor(look.color, look.alpha), look.decoration);
+	attrs[NSParagraphStyleAttributeName] = paragraph;
+	return [[NSAttributedString alloc] initWithString:NSStringFromText(look.text) attributes:attrs];
 }
 
 }  // namespace gea::ios::renderer

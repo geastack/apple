@@ -7,6 +7,7 @@
 #include "font_registry.h"
 #include "graphics/font.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 
@@ -62,9 +63,72 @@ UIFont *fontFromPostScriptNameForFamily(NSString *family, CGFloat size)
 	return font;
 }
 
+// The app's @font-face rules, family (lower case) -> font file in the bundle
+// (GeaFontFaces.json, written by generate-xcode-project.mjs). A family in CSS
+// is whatever its rule calls it: the file's own names can differ, and several
+// files often share one family name, a weight each. So such a family is drawn
+// with its rule's file, not with whatever UIKit finds under the name.
+NSDictionary<NSString *, NSString *> *declaredFontFaces()
+{
+	static NSDictionary<NSString *, NSString *> *faces;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		NSURL *url = [[NSBundle mainBundle] URLForResource:@"GeaFontFaces" withExtension:@"json"];
+		NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
+		id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+		faces = [parsed isKindOfClass:NSDictionary.class] ? parsed : @{};
+	});
+	return faces;
+}
+
+// The file's first face. A variable font is taken at normal weight: its default
+// can be another one (Space Grotesk's is Light).
+id descriptorForFontFile(NSString *file)
+{
+	NSURL *url = [[NSBundle mainBundle] URLForResource:file.stringByDeletingPathExtension withExtension:file.pathExtension];
+	NSArray *faces = url ? CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)url)) : nil;
+	if (faces.count == 0) return nil;
+	id descriptor = faces[0];
+	CTFontRef font = CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)descriptor, 16, NULL);
+	if (!font) return nil;
+	NSArray *axes = CFBridgingRelease(CTFontCopyVariationAxes(font));
+	CFRelease(font);
+	for (NSDictionary *axis in axes) {
+		NSNumber *tag = axis[(__bridge NSString *)kCTFontVariationAxisIdentifierKey];
+		if (tag.unsignedIntValue != 0x77676874) continue;  // wght
+		const double minimum = [axis[(__bridge NSString *)kCTFontVariationAxisMinimumValueKey] doubleValue];
+		const double maximum = [axis[(__bridge NSString *)kCTFontVariationAxisMaximumValueKey] doubleValue];
+		const CGFloat weight = std::max(minimum, std::min(maximum, 400.0));
+		id normal = CFBridgingRelease(CTFontDescriptorCreateCopyWithVariation(
+		    (__bridge CTFontDescriptorRef)descriptor, (__bridge CFNumberRef)tag, weight));
+		if (normal) descriptor = normal;
+	}
+	return descriptor;
+}
+
+UIFont *declaredFontForFamily(NSString *family, CGFloat size)
+{
+	NSString *file = declaredFontFaces()[family.lowercaseString];
+	if (![file isKindOfClass:NSString.class] || file.length == 0) return nil;
+	// File -> its descriptor; NSNull when it has none. The font is made from the
+	// file, never looked up by name: two files can carry the same names.
+	static NSMutableDictionary<NSString *, id> *descriptors;
+	if (!descriptors) descriptors = [NSMutableDictionary dictionary];
+	id descriptor = descriptors[file];
+	if (!descriptor) {
+		descriptor = descriptorForFontFile(file) ?: NSNull.null;
+		descriptors[file] = descriptor;
+	}
+	if (descriptor == NSNull.null) return nil;
+	// CTFont and UIFont are toll-free bridged.
+	return (UIFont *)CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)descriptor, size, NULL));
+}
+
 UIFont *fontForFamily(NSString *family, CGFloat size)
 {
 	if (!family || family.length == 0) return nil;
+
+	if (UIFont *declared = declaredFontForFamily(family, size)) return declared;
 
 	for (NSString *fontName in [UIFont fontNamesForFamilyName:family]) {
 		UIFont *font = [UIFont fontWithName:fontName size:size];
@@ -85,6 +149,7 @@ void ensureFontsRegistered() { ensureBundledFontsRegistered(); }
 // substitutes for a family it does not know.
 bool fontResolvesFamily(NSString *family, CGFloat size)
 {
+	if (declaredFontForFamily(family, size > 0 ? size : 16)) return true;
 	UIFont *font = fontForFamily(family, size > 0 ? size : 16);
 	if (!font) return false;
 	return [font.familyName caseInsensitiveCompare:family] == NSOrderedSame ||

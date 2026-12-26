@@ -21,7 +21,7 @@ const flags = [
   '-DGEA_EMBEDDED_ENABLE_VIRTUAL_KEYBOARD=0', '-DGEA_EMBEDDED_GIF_C_API',
   ...['core/include', 'core', 'host/include', 'host', 'engine', 'engine/ui', 'elements', 'elements/ui',
     'engine/vendor/stb', 'engine/vendor/AnimatedGIF'].map((dir) => `-I${pkg}/${dir}`),
-  `-I${main}`,
+  `-I${main}`, `-I${main}/../include`,
 ]
 
 // The engine reaches the host's asset loader and audio player only through
@@ -89,6 +89,9 @@ static void assertTitleReadable(NSButton *button) {
 }
 `
 
+// What the renderer and the content view ask about a host extension's views.
+const hostViews = ['macos_extension_views.mm', 'appkit_host.mm']
+
 const cpp = (dir) => readdirSync(`${pkg}/${dir}`).filter((file) => file.endsWith('.cpp')).map((file) => `${pkg}/${dir}/${file}`)
 
 // `test` is the test's source file, or `source` its text. `env` adds variables
@@ -97,7 +100,8 @@ export async function runNativeTest(name, { sources = [], test, source, framewor
   const objects = `${dist}/${name}-objects`
   mkdirSync(objects, { recursive: true })
   // program.cpp holds the loaded program the engine's font lookup asks for.
-  const units = [...cpp('engine'), ...cpp('engine/ui'), ...cpp('elements/ui'), `${pkg}/core/events.cpp`, `${pkg}/core/program.cpp`]
+  const units = [...cpp('engine'), ...cpp('engine/ui'), ...cpp('elements/ui'), `${pkg}/core/events.cpp`, `${pkg}/core/program.cpp`,
+    `${main}/../../shared/pointer_claim.cpp`]
   const jobs = units.map((file, index) => [file, `${objects}/${index}.o`, flags])
   jobs.push([`${pkg}/engine/vendor/AnimatedGIF/AnimatedGIF.c`, `${objects}/gif.o`, ['-O0', '-DGEA_EMBEDDED_GIF_C_API']])
   writeFileSync(`${objects}/host-stubs.cpp`, hostStubs)
@@ -117,7 +121,7 @@ export async function runNativeTest(name, { sources = [], test, source, framewor
     // runtime's address-keyed callables need (see build-macos.sh).
     ...flags, '-fobjc-arc', '-Wl,-dead_strip', '-Wl,-no_deduplicate',
     ...jobs.map(([, object]) => object),
-    ...sources.map((file) => `${main}/${file}`),
+    ...[...new Set([...hostViews, ...sources])].map((file) => `${main}/${file}`),
     '-x', 'objective-c++', test ?? '-', ...linked.flatMap((framework) => ['-framework', framework]), '-o', executable,
   ], { input: source, stdio: [source === undefined ? 'ignore' : 'pipe', 'inherit', 'inherit'] })
   // Tests that write snapshots may only write inside the package dist directory.
