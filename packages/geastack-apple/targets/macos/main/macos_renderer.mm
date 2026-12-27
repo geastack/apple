@@ -604,7 +604,14 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
         ev.type = type;
         // The recognizer tracks the keys held through the press; the event
         // AppKit is handling when it fires is not always the mouse event.
-        gea::macos::applyPointerModifiers(ev, gr.modifierFlags);
+        // AppKit gives the recognizer that property from macOS 26; before
+        // it, the keyboard's own state when the action fires is the closest
+        // answer that does not depend on the current event either.
+        NSEventModifierFlags pointerModifiers = NSEvent.modifierFlags;
+#if defined(__MAC_26_0)
+        if (@available(macOS 26.0, *)) pointerModifiers = gr.modifierFlags;
+#endif
+        gea::macos::applyPointerModifiers(ev, pointerModifiers);
 		// (the buttons as TouchRuntime's dispatchPointer gives them: a handler
 		// that reads `buttons` sees the press on a view as it does on a canvas)
 		ev.button = (type == PointerEventType::TouchStart || type == PointerEventType::TouchEnd || type == PointerEventType::Click || type == PointerEventType::DblClick) ? 0 : -1;
