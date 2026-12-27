@@ -39,6 +39,56 @@ bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
 }
 `
 
+// For a test that embeds GeaContentView from macos_main.mm. The window registry
+// (macos_windows.mm) is not built there; the view only asks it to drag.
+export const geaWindowsStub = `
+@implementation GeaWindows
++ (BOOL)dragMainWindow:(NSWindow *)window withEvent:(NSEvent *)event root:(int)root { return NO; }
+@end
+`
+
+// Asserts that a mounted button's title is readable, in light and in dark mode.
+// The bezel is translucent, so its pixels are measured over the window's
+// background, as WCAG relative luminance.
+export const buttonTitleContrast = `
+static double relativeLuminance(CGFloat r, CGFloat g, CGFloat b) {
+  auto linear = [](double c) { return c <= .04045 ? c / 12.92 : std::pow((c + .055) / 1.055, 2.4); };
+  return .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+}
+static double titleContrast(NSButton *button) {
+  NSBitmapImageRep *rep = [button bitmapImageRepForCachingDisplayInRect:button.bounds];
+  assert(rep);
+  [button cacheDisplayInRect:button.bounds toBitmapImageRep:rep];
+  __block NSColor *behind = nil;
+  [button.window.effectiveAppearance performAsCurrentDrawingAppearance:^{
+    behind = [NSColor.windowBackgroundColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  }];
+  assert(behind);
+  double low = 1, high = 0;
+  for (NSInteger y = rep.pixelsHigh / 4; y < 3 * rep.pixelsHigh / 4; ++y)
+    for (NSInteger x = rep.pixelsWide / 5; x < 4 * rep.pixelsWide / 5; ++x) {
+      NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+      const CGFloat a = c.alphaComponent;
+      const double l = relativeLuminance(c.redComponent * a + behind.redComponent * (1 - a),
+        c.greenComponent * a + behind.greenComponent * (1 - a), c.blueComponent * a + behind.blueComponent * (1 - a));
+      low = std::min(low, l);
+      high = std::max(high, l);
+    }
+  return (high + .05) / (low + .05);
+}
+static void assertTitleReadable(NSButton *button) {
+  NSWindow *window = button.window;
+  NSAppearance *before = window.appearance;
+  for (NSAppearanceName name in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
+    window.appearance = [NSAppearance appearanceNamed:name];
+    const double contrast = titleContrast(button);
+    std::fprintf(stderr, "button title contrast: %s %.2f\\n", name.UTF8String, contrast);
+    assert(contrast >= 4.5);
+  }
+  window.appearance = before;
+}
+`
+
 const cpp = (dir) => readdirSync(`${pkg}/${dir}`).filter((file) => file.endsWith('.cpp')).map((file) => `${pkg}/${dir}/${file}`)
 
 // `test` is the test's source file, or `source` its text. `env` adds variables
@@ -59,6 +109,8 @@ export async function runNativeTest(name, { sources = [], test, source, framewor
   for (let at = 0; at < jobs.length; at += width)
     await Promise.all(jobs.slice(at, at + width).map(([file, object, options]) =>
       run(file.endsWith('.c') ? 'clang' : 'clang++', [...options, '-c', file, '-o', object])))
+  // canvas_view.mm presents through an IOSurface.
+  const linked = ['AppKit', ...(sources.includes('canvas_view.mm') ? ['IOSurface'] : []), ...frameworks]
   const executable = `${dist}/${name}`
   execFileSync('clang++', [
     // -no_deduplicate keeps identical functions at distinct addresses, as the
@@ -66,7 +118,7 @@ export async function runNativeTest(name, { sources = [], test, source, framewor
     ...flags, '-fobjc-arc', '-Wl,-dead_strip', '-Wl,-no_deduplicate',
     ...jobs.map(([, object]) => object),
     ...sources.map((file) => `${main}/${file}`),
-    '-x', 'objective-c++', test ?? '-', ...['AppKit', ...frameworks].flatMap((framework) => ['-framework', framework]), '-o', executable,
+    '-x', 'objective-c++', test ?? '-', ...linked.flatMap((framework) => ['-framework', framework]), '-o', executable,
   ], { input: source, stdio: [source === undefined ? 'ignore' : 'pipe', 'inherit', 'inherit'] })
   // Tests that write snapshots may only write inside the package dist directory.
   const env = { ...process.env, ...extraEnv, GEA_NATIVE_SNAPSHOT_DIR: dist }

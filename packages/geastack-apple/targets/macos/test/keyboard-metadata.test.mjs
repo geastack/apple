@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { runNativeTest } from './native-harness.mjs'
+import { geaWindowsStub, runNativeTest } from './native-harness.mjs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url' 
@@ -48,7 +48,7 @@ await runNativeTest('keyboard-metadata-test', {
 #include <cstdio>
 // External HID display is unavailable in this offscreen keyboard fixture.
 namespace gea::macos::thermalright { bool enabled() { return false; } }
-` + app.slice(first, last + 5) + String.raw`
+` + app.slice(first, last + 5) + geaWindowsStub + String.raw`
 // Native default-navigation routing is observed without constructing an
 // NSWindow. This checks selector/next-responder routing, not OS focus.
 @interface GeaKeyWindowSpy : NSObject

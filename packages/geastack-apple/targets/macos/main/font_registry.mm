@@ -77,6 +77,54 @@ NSString *familyForId(int id)
 using FontBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
 using FontNames = std::unordered_map<std::string, FontBytes>;
 
+// One face of an @font-face family, with the weight the font file declares
+// (OS/2 usWeightClass). A family authored once per weight keeps every face.
+struct WeightedFace {
+	int weight = 400;
+	FontBytes bytes;
+};
+using FontFaces = std::unordered_map<std::string, std::vector<WeightedFace>>;
+
+// The face CSS font matching would pick for `weight` (CSS Fonts 4, 5.2 step 4):
+// 400 tries 500 then lighter then heavier; 500 tries 400 first; below 400
+// prefers lighter faces, above 500 heavier ones, each nearest first.
+FontBytes closestFace(const std::vector<WeightedFace> &faces, int weight)
+{
+	const WeightedFace *best = nullptr;
+	auto rank = [weight](int candidate) {
+		if (candidate == weight) return 0;
+		const int distance = std::abs(candidate - weight);
+		bool preferred;
+		if (weight >= 400 && weight <= 500) {
+			if (candidate >= weight && candidate <= 500) return distance;  // up to 500 first
+			preferred = candidate < weight;
+		} else {
+			preferred = weight < 400 ? candidate < weight : candidate > weight;
+		}
+		return (preferred ? 1000 : 2000) + distance;
+	};
+	for (const auto &face : faces)
+		if (!best || rank(face.weight) < rank(best->weight)) best = &face;
+	return best ? best->bytes : FontBytes();
+}
+
+int declaredWeight(CTFontDescriptorRef desc)
+{
+	CTFontRef font = CTFontCreateWithFontDescriptor(desc, 12, nullptr);
+	if (!font) return 400;
+	int weight = 400;
+	if (CFDataRef os2 = CTFontCopyTable(font, kCTFontTableOS2, kCTFontTableOptionNoOptions)) {
+		if (CFDataGetLength(os2) >= 6) {
+			const UInt8 *bytes = CFDataGetBytePtr(os2);
+			const int value = (bytes[4] << 8) | bytes[5];
+			if (value >= 1 && value <= 1000) weight = value;
+		}
+		CFRelease(os2);
+	}
+	CFRelease(font);
+	return weight;
+}
+
 struct FontFile {
 	struct stat stamp;
 	FontBytes bytes;
@@ -85,7 +133,7 @@ struct FontFile {
 struct TtfByteRegistry {
 	std::mutex lock;
 	FontNames byFamily;
-	FontNames byAlias;
+	FontFaces byAlias;
 	FontNames documentFonts;
 	FontNames pendingFonts;
 	std::unordered_map<std::string, FontFile> files;
@@ -113,6 +161,7 @@ bool registerTtfBytesForFamily(NSString *path, NSArray<NSString *> *aliases)
 	CTFontDescriptorRef desc = CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)data);
 	if (!desc) return false;
 	CFStringRef family = (CFStringRef)CTFontDescriptorCopyAttribute(desc, kCTFontFamilyNameAttribute);
+	const int weight = declaredWeight(desc);
 	CFRelease(desc);
 	if (!family) return false;
 	char buf[256] = {0};
@@ -126,7 +175,7 @@ bool registerTtfBytesForFamily(NSString *path, NSArray<NSString *> *aliases)
 	// the runtime rasterizer keys on the family alone.
 	auto font = std::make_shared<const std::vector<std::uint8_t>>(bytes, bytes + data.length);
 	registry.byFamily.emplace(lowercased(buf), font);
-	for (NSString *alias in aliases) registry.byAlias.emplace(alias.UTF8String, font);
+	for (NSString *alias in aliases) registry.byAlias[alias.UTF8String].push_back({weight, font});
 	return true;
 }
 
@@ -145,8 +194,10 @@ const std::uint8_t *runtimeTtfBytesForFamilyId(int familyId, unsigned long *leng
 	const auto document = registry.documentFonts.find(key);
 	const auto alias = registry.byAlias.find(key);
 	const auto fallback = registry.byFamily.find(key);
+	// The runtime rasterizer keys on the family alone: give it the regular face.
+	const FontBytes aliasFace = alias != registry.byAlias.end() ? closestFace(alias->second, 400) : FontBytes();
 	const auto *font = document != registry.documentFonts.end() ? document->second.get()
-	    : alias != registry.byAlias.end() ? alias->second.get()
+	    : aliasFace ? aliasFace.get()
 	    : fallback != registry.byFamily.end() ? fallback->second.get() : nullptr;
 	if (!font) return nullptr;
 	if (length) *length = font->size();
@@ -171,7 +222,7 @@ static NSFont *self_resolveFont(int fontId, int sizePx, int weight, int stretch)
 		TtfByteRegistry &registry = ttfByteRegistry();
 		std::scoped_lock guard(registry.lock);
 		auto match = registry.byAlias.find(lower.UTF8String);
-		if (match != registry.byAlias.end()) alias = match->second;
+		if (match != registry.byAlias.end()) alias = closestFace(match->second, weight);
 	}
 	CTFontDescriptorRef descriptor = nullptr;
 	if (alias) {
@@ -248,10 +299,14 @@ int registerCustomTtfDirectory(NSString *directoryPath)
 	NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *aliasesByFile = [NSMutableDictionary dictionary];
 	if ([aliases isKindOfClass:NSDictionary.class]) {
 		for (NSString *alias in aliases) {
-			NSString *filename = aliases[alias];
-			if (![filename isKindOfClass:NSString.class]) continue;
-			if (!aliasesByFile[filename]) aliasesByFile[filename] = [NSMutableArray array];
-			[aliasesByFile[filename] addObject:alias];
+			// One filename, or every face of a family declared once per weight.
+			id entry = aliases[alias];
+			NSArray *filenames = [entry isKindOfClass:NSArray.class] ? entry : entry ? @[ entry ] : @[];
+			for (NSString *filename in filenames) {
+				if (![filename isKindOfClass:NSString.class]) continue;
+				if (!aliasesByFile[filename]) aliasesByFile[filename] = [NSMutableArray array];
+				[aliasesByFile[filename] addObject:alias];
+			}
 		}
 	}
 	int count = 0;

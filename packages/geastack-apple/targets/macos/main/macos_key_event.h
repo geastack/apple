@@ -36,6 +36,15 @@ static const char *geaPhysicalKeyCode(unsigned short code) {
   default:return "Unidentified";
  }
 }
+// `event.key` for a key that reaches the app as a bare DOM keyCode: the field
+// editor's command selectors (Enter, Escape, arrows) carry no NSEvent to name it.
+static inline const char *geaKeyNameForKeyCode(int keyCode) {
+ switch(keyCode) {
+  case 13:return "Enter";case 9:return "Tab";case 27:return "Escape";case 8:return "Backspace";
+  case 46:return "Delete";case 37:return "ArrowLeft";case 38:return "ArrowUp";
+  case 39:return "ArrowRight";case 40:return "ArrowDown";default:return "";
+ }
+}
 static gea::framework::events::PointerEvent geaNativeKey(NSEvent *native, bool composing, bool up) {
  gea::framework::events::PointerEvent event;
  event.type=up?gea::framework::events::PointerEventType::KeyUp:gea::framework::events::PointerEventType::KeyDown;

@@ -1,4 +1,5 @@
 #import "press_bridge.h"
+#include "pointer_modifiers.h"
 
 #include "ui/tree_internal.h"
 #include "events.h"
@@ -25,6 +26,7 @@ struct NativePress {
   if(!current())return;
   gea::framework::events::PointerEvent event;
   event.type=type;event.targetId=node;event.pointerId=1;
+  gea::macos::applyPointerModifiers(event);
   if(pointerGesture){
    event.button=type==gea::framework::events::PointerEventType::PointerCancel?-1:button;
    event.buttons=type==gea::framework::events::PointerEventType::TouchStart?buttons:0;
@@ -40,6 +42,7 @@ extern "C" void gea_macos_fire_press_for_node(int nodeId)
  gea::framework::events::PointerEvent event{};
  event.type=gea::framework::events::PointerEventType::Click;
  event.targetId=nodeId;
+ gea::macos::applyPointerModifiers(event);
  gea::embedded::ui::Tree::instance().dispatchEvent(event);
 }
 

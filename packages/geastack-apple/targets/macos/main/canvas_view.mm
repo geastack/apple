@@ -1,4 +1,5 @@
 #import "canvas_view.h"
+#include "pointer_modifiers.h"
 
 #include "ui/tree_internal.h"
 #include "canvas.h"
@@ -7,37 +8,24 @@
 #include "pixel.h"
 
 #include <algorithm>
+#import <IOSurface/IOSurfaceRef.h>
 #include <cmath>
 
 extern "C" void gea_macos_touch_set_state(int touching, int x, int y);
 
-namespace {
 
-// Single shared scratch buffer for RGB565→RGBA8888 expansion. Sized lazily to
-// the largest canvas seen. -drawRect: is main-thread-only so no locking.
-std::uint8_t *g_scratch = nullptr;
-size_t g_scratchBytes = 0;
-
-std::uint8_t *ensureScratch(size_t bytes)
-{
-	if (g_scratchBytes < bytes) {
-		void *grown = std::realloc(g_scratch, bytes);
-		if (!grown) return nullptr;
-		g_scratch = static_cast<std::uint8_t *>(grown);
-		g_scratchBytes = bytes;
-	}
-	return g_scratch;
+@implementation GeaCanvasView {
+	// IOSurfaces handed to Core Animation, reused once it is done with them.
+	NSMutableArray *_surfaces;
 }
-
-}  // namespace
-
-@implementation GeaCanvasView
 
 - (instancetype)initWithFrame:(NSRect)frame
 {
 	self = [super initWithFrame:frame];
 	if (self) {
 		_nodeId = -1;
+		self.wantsLayer = YES;
+		self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
 	}
 	return self;
 }
@@ -80,72 +68,9 @@ std::uint8_t *ensureScratch(size_t bytes)
 	return YES;
 }
 
-- (void)dispatchMousePhase:(gea::framework::events::TouchPhase)phase
-                  touching:(bool)touching
-                     event:(NSEvent *)event
-{
-	int lx = 0;
-	int ly = 0;
-	if (![self canvasPoint:event x:&lx y:&ly]) return;
-
-	// The latest-move cache holds PANEL-NATIVE coordinates (the hardware touch
-	// controller contract): the dispatcher re-reads Move coords from it through
-	// transformTouchToLogical, so store the inverse-transformed point.
-	namespace od = gea::framework::display::detail;
-	using gea::framework::display::DisplayOrientation;
-	int px = lx;
-	int py = ly;
-	switch (od::DisplayOrientationState::orientation()) {
-	case DisplayOrientation::LandscapePrimary:
-		px = ly;
-		py = od::DisplayOrientationState::nativeHeight() - 1 - lx;
-		break;
-	case DisplayOrientation::LandscapeSecondary:
-		px = od::DisplayOrientationState::nativeWidth() - 1 - ly;
-		py = lx;
-		break;
-	case DisplayOrientation::PortraitSecondary:
-		px = od::DisplayOrientationState::nativeWidth() - 1 - lx;
-		py = od::DisplayOrientationState::nativeHeight() - 1 - ly;
-		break;
-	case DisplayOrientation::PortraitPrimary:
-	default:
-		break;
-	}
-	gea_macos_touch_set_state(touching ? 1 : 0, px, py);
-
-	gea::framework::events::Event ev{};
-	ev.type = gea::framework::events::EventType::Touch;
-	ev.touchPhase = phase;
-	ev.touching = touching;
-	ev.x = lx;
-	ev.y = ly;
-	ev.pointerId = 0;
-	gea::framework::events::TouchRuntime::dispatchEvent(ev);
-}
-
-- (void)mouseDown:(NSEvent *)event
-{
-	// The click recognizer, which hands the keyboard back to the root on any
-	// other click, declines canvases: do the same here, so a canvas app's key
-	// listeners keep working after a click on it.
-	for (NSView *view = self.superview; view; view = view.superview) {
-		if (!view.acceptsFirstResponder) continue;
-		if (self.window.firstResponder != view) [self.window makeFirstResponder:view];
-		break;
-	}
-	[self dispatchMousePhase:gea::framework::events::TouchPhase::Down touching:true event:event];
-}
-
-- (void)mouseDragged:(NSEvent *)event
-{
-	[self dispatchMousePhase:gea::framework::events::TouchPhase::Move touching:true event:event];
-}
-
-- (void)mouseUp:(NSEvent *)event
-{
-	[self dispatchMousePhase:gea::framework::events::TouchPhase::Up touching:false event:event];
-}
+// Presses and drags on a canvas reach it through the root's press recognizer,
+// as on every other element: the same DOM pointer events, page coordinates
+// and modifier keys.
 
 // A mouse has a position without a press, which a touch screen does not: a
 // hover move goes straight to the canvas as a pointermove with no buttons
@@ -170,6 +95,7 @@ std::uint8_t *ensureScratch(size_t bytes)
 	if (![self canvasPoint:event x:&x y:&y]) return;
 	gea::framework::events::PointerEvent pe{};
 	pe.type = gea::framework::events::PointerEventType::TouchMove;
+	gea::macos::applyPointerModifiers(pe);
 	pe.button = -1;
 	pe.buttons = 0;
 	pe.targetId = self.nodeId;
@@ -180,22 +106,24 @@ std::uint8_t *ensureScratch(size_t bytes)
 	gea::embedded::ui::Tree::instance().dispatchEvent(pe);
 }
 
-- (void)drawRect:(NSRect)dirtyRect
+// The canvas pixels as an RGBA image that owns its bytes, or NULL.
+- (CGImageRef)copyCanvasImage CF_RETURNS_RETAINED
 {
-	(void)dirtyRect;
-	if (self.nodeId < 0) return;
+	if (self.nodeId < 0) return NULL;
 	auto &tree = gea::embedded::ui::Tree::instance();
-	if (self.nodeId >= tree.nodeCount()) return;
+	if (self.nodeId >= tree.nodeCount()) return NULL;
 	const auto *canvas = tree.canvas(self.nodeId);
-	if (!canvas) return;
+	if (!canvas) return NULL;
 	const gea::framework::graphics::pixel::native_t *src = canvas->pixels();
 	const int w = canvas->width();
 	const int h = canvas->height();
-	if (!src || w <= 0 || h <= 0) return;
+	if (!src || w <= 0 || h <= 0) return NULL;
 
 	const size_t bytes = (size_t)w * (size_t)h * 4;
-	std::uint8_t *dst = ensureScratch(bytes);
-	if (!dst) return;
+	CFMutableDataRef data = CFDataCreateMutable(kCFAllocatorDefault, (CFIndex)bytes);
+	if (!data) return NULL;
+	CFDataSetLength(data, (CFIndex)bytes);
+	std::uint8_t *dst = CFDataGetMutableBytePtr(data);
 	for (int i = 0; i < w * h; i++) {
 		int r, g, b, a;
 		gea::framework::graphics::pixel::unpackNative8(src[i], &r, &g, &b, &a);
@@ -206,18 +134,114 @@ std::uint8_t *ensureScratch(size_t bytes)
 	}
 
 	CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-	CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, dst, bytes, NULL);
+	CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+	CFRelease(data);
 	const uint32_t bitmapInfo = (uint32_t)kCGImageAlphaLast | (uint32_t)kCGBitmapByteOrder32Big;
 	CGImageRef img = CGImageCreate((size_t)w, (size_t)h, 8, 32, (size_t)w * 4,
 	                               cs, bitmapInfo,
 	                               provider, NULL, false, kCGRenderingIntentDefault);
-
-	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
-	CGContextDrawImage(ctx, NSRectToCGRect(self.bounds), img);
-
-	CGImageRelease(img);
 	CGDataProviderRelease(provider);
 	CGColorSpaceRelease(cs);
+	return img;
+}
+
+// The pixels go to the layer as an IOSurface: the render server reads it in
+// place, in the GPU's own premultiplied BGRA, and colour-matches it from sRGB
+// on the GPU. A CGImage as contents was converted and copied on the main
+// thread every frame, and drawing in drawRect waited on the backing store;
+// either kept a live plot from leaving the main thread free for clicks.
+- (BOOL)wantsUpdateLayer { return YES; }
+
+- (void)updateLayer
+{
+	if (self.nodeId < 0) return;
+	auto &tree = gea::embedded::ui::Tree::instance();
+	if (self.nodeId >= tree.nodeCount()) return;
+	const auto *canvas = tree.canvas(self.nodeId);
+	if (!canvas) return;
+	const gea::framework::graphics::pixel::native_t *src = canvas->pixels();
+	const int w = canvas->width();
+	const int h = canvas->height();
+	if (!src || w <= 0 || h <= 0) return;
+
+	// A surface the render server is not showing or reading; at most four.
+	if (!_surfaces) _surfaces = [NSMutableArray array];
+	IOSurfaceRef surface = nullptr;
+	const id shown = self.layer.contents;
+	for (id candidate in _surfaces) {
+		IOSurfaceRef s = (__bridge IOSurfaceRef)candidate;
+		if (static_cast<int>(IOSurfaceGetWidth(s)) != w || static_cast<int>(IOSurfaceGetHeight(s)) != h) continue;
+		if (candidate == shown || IOSurfaceIsInUse(s)) continue;
+		surface = s;
+		break;
+	}
+	if (!surface) {
+		NSIndexSet *stale = [_surfaces indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger, BOOL *) {
+			IOSurfaceRef s = (__bridge IOSurfaceRef)obj;
+			return static_cast<int>(IOSurfaceGetWidth(s)) != w || static_cast<int>(IOSurfaceGetHeight(s)) != h;
+		}];
+		[_surfaces removeObjectsAtIndexes:stale];
+	}
+	if (!surface && _surfaces.count < 4) {
+		NSDictionary *properties = @{
+			(id)kIOSurfaceWidth: @(w),
+			(id)kIOSurfaceHeight: @(h),
+			(id)kIOSurfaceBytesPerElement: @4,
+			(id)kIOSurfacePixelFormat: @(static_cast<std::uint32_t>('BGRA')),
+		};
+		IOSurfaceRef created = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+		if (created) {
+			CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+			if (CFPropertyListRef tag = CGColorSpaceCopyPropertyList(srgb)) {
+				IOSurfaceSetValue(created, kIOSurfaceColorSpace, tag);
+				CFRelease(tag);
+			}
+			CGColorSpaceRelease(srgb);
+			[_surfaces addObject:(__bridge_transfer id)created];
+			surface = created;
+		}
+	}
+	if (!surface || IOSurfaceLock(surface, 0, nullptr) != 0) return;
+	auto *base = static_cast<std::uint8_t *>(IOSurfaceGetBaseAddress(surface));
+	const std::size_t stride = IOSurfaceGetBytesPerRow(surface);
+	// One core cannot convert a large canvas in a frame: rows in slices on all.
+	constexpr int kRowsPerSlice = 64;
+	const int slices = (h + kRowsPerSlice - 1) / kRowsPerSlice;
+	dispatch_apply(static_cast<size_t>(slices), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
+		const int y0 = static_cast<int>(slice) * kRowsPerSlice;
+		const int y1 = std::min(h, y0 + kRowsPerSlice);
+		for (int y = y0; y < y1; ++y) {
+			const auto *in = src + static_cast<std::size_t>(y) * w;
+			std::uint8_t *out = base + static_cast<std::size_t>(y) * stride;
+			for (int x = 0; x < w; ++x) {
+				int r, g, b, a;
+				gea::framework::graphics::pixel::unpackNative8(in[x], &r, &g, &b, &a);
+				if (a != 255) {
+					r = (r * a + 127) / 255;
+					g = (g * a + 127) / 255;
+					b = (b * a + 127) / 255;
+				}
+				out[x * 4 + 0] = static_cast<std::uint8_t>(b);
+				out[x * 4 + 1] = static_cast<std::uint8_t>(g);
+				out[x * 4 + 2] = static_cast<std::uint8_t>(r);
+				out[x * 4 + 3] = static_cast<std::uint8_t>(a);
+			}
+		}
+	});
+	IOSurfaceUnlock(surface, 0, nullptr);
+	self.layer.contentsGravity = kCAGravityResize;
+	self.layer.contents = (__bridge id)surface;
+}
+
+// Drawing into a context (a snapshot of the view hierarchy) still works.
+- (void)drawRect:(NSRect)dirtyRect
+{
+	(void)dirtyRect;
+	CGImageRef img = [self copyCanvasImage];
+	if (!img) return;
+	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+	CGContextDrawImage(ctx, NSRectToCGRect(self.bounds), img);
+	CGImageRelease(img);
 }
 
 @end

@@ -111,7 +111,7 @@ if [[ "$DESTINATION" != "simulator" && "$DESTINATION" != "device" ]] ||
 fi
 
 APP_INFO="$(node "$GEA_CLI" apps inspect "$APP_ID" --format shell)" || {
-  echo "Unknown app id: $APP_ID" >&2
+  echo "Could not read app $APP_ID (unknown id or invalid package.json; see above)" >&2
   exit 1
 }
 
@@ -163,14 +163,9 @@ generate_app() {
     return 1
   fi
   local args=(
-    # Which platform's SDK the bridge metadata describes. It defaults to the
-    # empty string, meaning "no platform filter", and the filter is not
-    # cosmetic: `writeAppleNativeMetadata` strips the off-platform frameworks'
-    # functions and members, so an unfiltered metadata declares AppKit's
-    # `installRootView` alongside UIKit's in an iOS app's bridge -- a free
-    # function no iOS target defines. `build-macos.sh` passes `macos` for the
-    # same reason; iOS was simply never given its half.
-    --apple-platform ios
+    # Report the actual destination to compiler plugins. Both destinations
+    # use UIKit, but tvOS has its own build configuration and plugin hooks.
+    --apple-platform "$GEA_APPLE_UIKIT_PLATFORM"
     # The plugin is resolved above the way build-macos.sh resolves it: from the
     # app's node_modules, or the sibling package inside this repository.
     --geatsc-apple-native-plugin "$GEA_APPLE_NATIVE_PLUGIN/dist/index.js"
@@ -179,13 +174,24 @@ generate_app() {
     --out-dir "$out_dir"
     "${build_font_args[@]}"
   )
-  local plugin_paths
+  # The app's compiler plugins, in this order: the plugins of the app's
+  # packages (GEA_EXTRA_GEATSC_PLUGINS, set by `gea build` in
+  # src/macos/adapter.mjs; unset when this script runs directly), then every
+  # gea.compilerPlugins entry, then <app>/<ios|tvos>/geatsc-native-plugin.mjs.
+  # macOS and Windows put the first two in the same order and have no third.
+  # A later plugin wins a host-function mapping; for lowering hooks the first
+  # one that handles an operation wins (compiler docs/CLI-PLUGINS.md).
+  # app-compiler-plugins.mjs refuses an entry that does not lead to a file
+  # inside the app, including one the CLI blanked after rejecting it.
   local plugin_path
-  plugin_paths="$(node "$GEA_CLI" apps inspect "$app_id" --json | node -e '
-    const app = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-    for (const plugin of app.compilerPlugins || [])
-      console.log(require("node:path").resolve(app.root, plugin));
-  ')" || return 1
+  if [[ -n "${GEA_EXTRA_GEATSC_PLUGINS:-}" ]]; then
+    while IFS= read -r plugin_path; do
+      [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
+    done <<< "${GEA_EXTRA_GEATSC_PLUGINS//:/$'\n'}"
+  fi
+  local app_json plugin_paths
+  app_json="$(node "$GEA_CLI" apps inspect "$app_id" --json)" || return 1
+  plugin_paths="$(node "$ROOT_DIR/targets/macos/app-compiler-plugins.mjs" "$app_json" --lines)" || return 1
   while IFS= read -r plugin_path; do
     [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
   done <<< "$plugin_paths"
@@ -194,20 +200,12 @@ generate_app() {
   # takes the project nearest the staged entry, and an app that maps modules
   # through `paths` (a three.js app's barrel) is read with those modules untyped.
   local project
-  project="$(node "$GEA_CLI" apps inspect "$app_id" --json | node -e '
+  project="$(printf '%s' "$app_json" | node -e '
     const app = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
     const tsconfig = app.targetConfig?.[process.argv[1]]?.tsconfig;
     if (tsconfig) console.log(require("node:path").resolve(app.root, tsconfig));
   ' "$GEA_APPLE_UIKIT_PLATFORM")" || return 1
   [[ -z "$project" ]] || args+=(--project "$project")
-  # The compiler plugins this app's packages ship, resolved by `gea build`
-  # (src/macos/adapter.mjs) exactly as for macOS -- a three.js app's WebGL
-  # lowering arrives this way.
-  if [[ -n "${GEA_EXTRA_GEATSC_PLUGINS:-}" ]]; then
-    while IFS= read -r plugin_path; do
-      [[ -z "$plugin_path" ]] || args+=(--extra-geatsc-plugin "$plugin_path")
-    done <<< "${GEA_EXTRA_GEATSC_PLUGINS//:/$'\n'}"
-  fi
   # <app>/<ios|tvos>/geatsc-native-plugin.mjs, or the app's own root when the
   # app already is that folder (an app kept under a tvos/ directory).
   local native_plugin="$root/$GEA_APPLE_UIKIT_PLATFORM/geatsc-native-plugin.mjs"

@@ -193,6 +193,9 @@ bool Display::present(const DisplayPresentCommand *commands, int command_count)
 	for (int i = 0; i < command_count; i++) {
 		const auto &command = commands[i];
 		switch (command.type) {
+			case DisplayPresentCommandType::PaintRows:
+				// The canvas paints rows itself for a display without gea_display_paints_rows.
+				break;
 			case DisplayPresentCommandType::Clear:
 				g_canvas.clear(command.clear.color);
 				break;

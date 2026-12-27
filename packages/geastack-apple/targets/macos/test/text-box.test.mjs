@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
 if (process.platform !== 'darwin') {
@@ -21,6 +21,7 @@ ${renderer.slice(start, end)}
 ${readFileSync(new URL('./text-box.mm', import.meta.url), 'utf8')}
 `
 const executable = new URL('../../../dist/text-box-test', import.meta.url).pathname
+mkdirSync(new URL('../../../dist/', import.meta.url), { recursive: true })
 execFileSync('clang++', ['-std=c++20', '-fobjc-arc', '-x', 'objective-c++', '-', '-framework', 'AppKit', '-o', executable], {
   input: source, stdio: ['pipe', 'inherit', 'inherit'],
 })

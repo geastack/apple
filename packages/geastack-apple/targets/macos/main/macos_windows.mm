@@ -749,6 +749,22 @@ static NSMutableArray<GeaWindowHost *> *gHosts = nil;
 	return root >= 0 ? windowDragElement(node, root) : -1;
 }
 
++ (int)windowDragElementForNode:(int)node root:(int)root
+{
+	return root >= 0 ? windowDragElement(node, root) : -1;
+}
+
++ (BOOL)dragMainWindow:(NSWindow *)window withEvent:(NSEvent *)event root:(int)root
+{
+	if (event.type != NSEventTypeLeftMouseDown || root < 0 || inResizeBand(window, event.locationInWindow)) return NO;
+	const int node = gea::macos::nodeAtWindowPoint(window, event.locationInWindow, nullptr, nullptr);
+	if (node < 0 || windowDragElement(node, root) < 0) return NO;
+	if (!window.isKeyWindow) [window makeKeyAndOrderFront:nil];
+	if (event.clickCount == 2) titleBarDoubleClick(window);
+	else [window performWindowDragWithEvent:event];
+	return YES;
+}
+
 + (int)nodeForWindow:(NSWindow *)window
 {
 	for (GeaWindowHost *host in gHosts)

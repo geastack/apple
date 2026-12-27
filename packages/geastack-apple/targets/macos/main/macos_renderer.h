@@ -67,6 +67,16 @@ public:
 	// sweeps every map entry it didn't touch).
 	void syncPanes(NSArray *paneViews, const int *rootNodeIds);
 
+	// Redraws the views of canvases whose pixels alone changed
+	// (Tree::takeMainSyncChanges). False when one has no view yet: the caller
+	// then syncs the tree.
+	bool redrawCanvases(const std::vector<int> &canvasNodeIds);
+
+	// sync() that restyles only the views of `changed` nodes
+	// (Tree::takeMainSyncChanges) and of nodes whose frame moved; every other
+	// bound view is only checked in place.
+	void syncChanged(NSView *parentForRoot, int rootNodeId, const std::vector<int> &changed);
+
 #ifdef __OBJC__
 	// Every root shown this frame, in one pass with one stale-view sweep: the
 	// main window (flat or split panes) and each `<window>`'s content. Any

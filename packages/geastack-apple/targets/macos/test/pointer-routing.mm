@@ -154,12 +154,19 @@ int main(int argc, char **argv)
             outer.frame = NSMakeRect(80, 60, 550, 550);
             require([bridge gestureRecognizer:recognizer shouldAttemptToRecognizeWithEvent:mouseEvent(label)],
                 "non-editable labels must allow the root recognizer");
-            for (NSView *control in @[[NSTextField new], [NSTextView new], [GeaCanvasView new], [NSScroller new],
+            // A canvas takes its presses through the root recognizer, like any other node.
+            GeaCanvasView *canvas = [GeaCanvasView new];
+            canvas.frame = NSMakeRect(320, 200, 120, 60);
+            [root addSubview:canvas];
+            require([bridge gestureRecognizer:recognizer shouldAttemptToRecognizeWithEvent:mouseEvent(canvas)],
+                "canvases must allow the root recognizer");
+            [canvas removeFromSuperview];
+            for (NSView *control in @[[NSTextField new], [NSTextView new], [NSScroller new],
                 [NSButton new], [NSSlider new], [NSSwitch new], [NSStepper new], [NSPopUpButton new]]) {
                 control.frame = NSMakeRect(320, 200, 120, 60);
                 [root addSubview:control];
                 require(![bridge gestureRecognizer:recognizer shouldAttemptToRecognizeWithEvent:mouseEvent(control)],
-                    "native controls, canvases and scrollers must retain their own mouse handling");
+                    "native controls and scrollers must retain their own mouse handling");
                 [control removeFromSuperview];
             }
             NSEvent *event = mouseEvent(label);
