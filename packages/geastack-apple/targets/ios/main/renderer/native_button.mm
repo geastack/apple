@@ -1,4 +1,5 @@
 #include "ios_renderer_internal.h"
+#include "ios_touch_claim.h"
 
 #include "events.h"
 #include "ui/tree_internal.h"
@@ -145,7 +146,8 @@ void applyButtonProps(GeaNativeButton *button, const gea::embedded::ui::Node &no
 {
 	button.nodeId = nodeId;
 	button.userInteractionEnabled = !(node.style.display == 1 || node.style.opacity == 0 ||
-	                                  node.layout.width <= 0 || node.layout.height <= 0);
+	                                  node.layout.width <= 0 || node.layout.height <= 0 ||
+	                                  gea::ios::ignoresTouches(nodeId));
 	button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
 	button.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
 	button.titleLabel.numberOfLines = 0;

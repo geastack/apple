@@ -174,6 +174,15 @@ require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "gea::ios::interfaceClaimsTouch(" \
   "iOS should leave touches the interface does not claim to a host extension's view"
 require_source "$ROOT/targets/ios/main/ios_main.mm" \
+  "field.ignoresTouches = gea::ios::ignoresTouches(nodeId);" \
+  "iOS native text fields should honour pointer-events: none"
+require_source "$ROOT/targets/ios/main/renderer/native_button.mm" \
+  "gea::ios::ignoresTouches(nodeId)" \
+  "iOS native buttons should honour pointer-events: none"
+require_source "$ROOT/targets/ios/main/renderer/native_scroll_container.mm" \
+  "gea::ios::ignoresTouches(nodeId)" \
+  "iOS native scroll views should honour pointer-events: none"
+require_source "$ROOT/targets/ios/main/ios_main.mm" \
   "[self syncSafeAreaBackdrop]" \
   "iOS should continue the interface's background around the safe area over a host extension"
 require_source "$ROOT/targets/ios/main/renderer/view_reconciler.mm" \
