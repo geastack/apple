@@ -104,9 +104,14 @@ percent-encoding. A family is drawn with its own rule's file even when several
 files share one family name inside (a file per weight): give each rule its own
 `font-family`. When several rules declare one family, a single file draws all
 of its text: the one closest to normal weight and style, among those whose
-`unicode-range` has the Latin letters. A variable font is drawn at its normal weight, 400. Font files
-in the app's `assets/fonts` folder are bundled too, and a family no rule
-declares is looked up by name among them and the system's fonts.
+`unicode-range` has the Latin letters (a bold file with Latin wins over a
+regular one without). A variable font is drawn at its normal weight, 400. A font
+must be in the app's own project or in an installed package; a rule that names
+one elsewhere fails the build. The license beside a font (`Inter-OFL.txt`
+for `Inter-Bold.ttf`, `OFL.txt`, `LICENSE.txt` or `LICENSE`) is bundled as
+`<font file>.license.txt`. Font files in the app's `assets/fonts` folder are
+bundled too, and a family no rule declares is looked up by name among them and
+the system's fonts.
 
 ## Local notifications
 

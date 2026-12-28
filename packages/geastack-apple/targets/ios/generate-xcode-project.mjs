@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { execFileSync } from 'node:child_process'
 
-import { collectFontFaces } from '../shared/font-faces.mjs'
+import { collectFontFaces, fontLicenseOf } from '../shared/font-faces.mjs'
 import { readUikitNativePackages } from './native-packages.mjs'
 
 // The project is the directory this ran in -- the one being compiled, which is
@@ -291,10 +291,21 @@ const faceFonts = fontFaces.files.map(({ file, name }) => {
   fs.copyFileSync(file, copy)
   return copy
 })
+// Each font's license goes with it, as on macOS (sync-resources.mjs).
+const fontLicenses = [
+  ...stagedFonts.map((file) => ({ name: path.basename(file), license: fontLicenseOf(file) })),
+  ...fontFaces.files,
+].flatMap(({ name, license }) => {
+  if (!license) return []
+  fs.mkdirSync(renamedFontDir, { recursive: true })
+  const copy = path.join(renamedFontDir, `${name}.license.txt`)
+  fs.copyFileSync(license, copy)
+  return copy
+})
 const fontFacesFile = path.join(generatedDir, 'GeaFontFaces.json')
 fs.writeFileSync(fontFacesFile, `${JSON.stringify(fontFaces.faces, null, 2)}\n`)
 // Plain files copied into the bundle: fonts, and the packages' resources (license notices).
-const fontResources = [...stagedFonts, ...faceFonts, fontFacesFile, ...nativePackages.resources].map((file) => resource(file))
+const fontResources = [...stagedFonts, ...faceFonts, ...fontLicenses, fontFacesFile, ...nativePackages.resources].map((file) => resource(file))
 // Each nativeResources destination becomes a folder of the same name in the
 // bundle: stage them under the generated directory, then reference the folders.
 const nativeResourceDir = path.join(generatedDir, 'native-resources')

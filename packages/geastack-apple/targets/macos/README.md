@@ -198,12 +198,13 @@ The `.ttf` and `.otf` files that `@font-face` rules name go into the app bundle
 (`sync-resources.mjs`), with their licenses, and text in a rule's `font-family`
 is drawn with that rule's file. The rules can be in the app's stylesheets, in
 those it imports from a package, and in those all of these `@import`; the
-app's own come first. When several rules declare one family, its text is drawn
-with the file whose own weight is nearest to `font-weight`, out of those that
-have the Latin letters (`unicode-range`) and are upright. A variable font
-follows `font-weight` and `font-stretch`. iOS reads the same rules
-(`targets/shared/font-faces.mjs`), but draws a family with one file: the regular
-one.
+app's own come first. A font must be in the app's own project or in an installed
+package; a rule that names one elsewhere fails the build. When several rules
+declare one family, its text is drawn with the file whose own weight is nearest
+to `font-weight`, out of those that have the Latin letters (`unicode-range`) and
+are upright. A variable font follows `font-weight` and `font-stretch`. iOS reads
+the same rules (`targets/shared/font-faces.mjs`), but draws a family with one
+file: the regular one.
 
 ## Wheel events
 

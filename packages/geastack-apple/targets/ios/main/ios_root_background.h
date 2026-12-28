@@ -29,6 +29,7 @@ bool mountedRootBackgroundColor(gea::framework::graphics::pixel::native_t *outCo
 // 0 to 1, not premultiplied.
 struct BackdropColor {
 	double red = 0, green = 0, blue = 0, alpha = 0;
+	bool operator==(const BackdropColor &) const = default;
 };
 
 // What the interface paints over all of its area: the backgrounds of the

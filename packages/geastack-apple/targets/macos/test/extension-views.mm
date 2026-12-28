@@ -81,10 +81,66 @@ int main(int argc, char **argv)
 		tree.setAttribute(drag, "data-window-drag", "true");
 		const int input = box(10, 110);
 		NodeHandle(input).setTagName("input");
+		// Drawn 40 to the left of where it is laid out, twice as large, and turned
+		// upright: each keeps its place in the layout.
+		const int moved = box(80, 160);
+		paint(moved);
+		tree.setStyle(moved, Property::TransformTranslateXPercent, -500);
+		const int scaled = box(180, 170);
+		paint(scaled);
+		tree.setStyle(scaled, Property::TransformScaleX, 2000);
+		const int turned = box(300, 170);
+		paint(turned);
+		tree.setStyle(turned, Property::TransformRotate, 900);
+		// Elements that pointers go through: a text field and a label.
+		const int through = box(10, 230);
+		for (int kind : {0, 1}) {
+			const int id = kind ? tree.createText() : tree.createView();
+			tree.setParent(id, through);
+			if (kind) NodeHandle(id).setText("score");
+			else NodeHandle(id).setTagName("input");
+			tree.setStyle(id, Property::Position, 1);
+			tree.setStyle(id, Property::Left, kind * 90);
+			tree.setStyle(id, Property::Top, 0);
+			tree.setStyle(id, Property::Width, 80);
+			tree.setStyle(id, Property::Height, 40);
+			tree.setStyle(id, Property::PointerEvents, 1);
+		}
+		// A clear element that hangs out of the painted one it is in.
+		const int parent = box(10, 290);
+		paint(parent);
+		const int hanging = tree.createView();
+		tree.setParent(hanging, parent);
+		tree.setStyle(hanging, Property::Position, 1);
+		tree.setStyle(hanging, Property::Left, 100);
+		tree.setStyle(hanging, Property::Top, 0);
+		tree.setStyle(hanging, Property::Width, 80);
+		tree.setStyle(hanging, Property::Height, 40);
+		// Shadows: one drawn in the box, one only around it.
+		const int inset = box(10, 345), outset = box(110, 345);
+		tree.setStyle(inset, Property::BoxShadowInset, 1);
+		tree.setStyle(inset, Property::BoxShadowBlur, 8);
+		tree.setStyle(inset, Property::BoxShadowAlpha, 200);
+		tree.setStyle(outset, Property::OutsetShadowBlur, 8);
+		tree.setStyle(outset, Property::OutsetShadowAlpha, 200);
+		// A button drawn 60 lower than it is laid out.
+		const int lowered = tree.createButton();
+		tree.setParent(lowered, app);
+		tree.setText(lowered, "Go");
+		tree.setStyle(lowered, Property::Position, 1);
+		tree.setStyle(lowered, Property::Left, 310);
+		tree.setStyle(lowered, Property::Top, 10);
+		tree.setStyle(lowered, Property::Width, 80);
+		tree.setStyle(lowered, Property::Height, 40);
+		tree.setStyle(lowered, Property::TransformTranslateY, 60);
 		tree.mount(body, 400, 400);
 		// What a JSX app always has: every handler is delegated to the body.
-		int clicks = 0, buttonClicks = 0;
-		tree.setEventListener(body, "click", [&](auto &event) { ++clicks; if (event.targetId == button) ++buttonClicks; });
+		int clicks = 0, buttonClicks = 0, movedClicks = 0;
+		tree.setEventListener(body, "click", [&](auto &event) {
+			++clicks;
+			if (event.targetId == button) ++buttonClicks;
+			if (event.targetId == moved) ++movedClicks;
+		});
 		gea::macos::MacosRenderer::instance().sync(view, body);
 		require(tree.node(button).layout.x == 10 && tree.node(mover).layout.x == 110, "the test layout");
 		require(!tree.handlesPointerEvents(mover), "a handler for moves alone must not stop a window drag");
@@ -109,6 +165,19 @@ int main(int argc, char **argv)
 			require(isInterface(250, 80), "an element that drags the window takes its presses");
 			require(isInterface(50, 130), "a text field takes its presses");
 			require(at(350, 300) == map, "an empty part of the interface leaves its presses to the map");
+			auto isNode = [&](int x, int y, int id) { return [objc_getAssociatedObject(at(x, y), "gea.node_id") isEqual:@(id)]; };
+			require(isNode(50, 180, moved) && isNode(100, 180, moved), "a moved element takes the presses where it is drawn");
+			require(at(130, 180) == map, "a moved element leaves the presses where it was laid out");
+			require(isNode(150, 180, scaled) && isNode(290, 180, scaled), "a scaled element takes the presses where it is drawn");
+			require(isNode(340, 155, turned) && isNode(340, 225, turned), "a turned element takes the presses where it is drawn");
+			require(at(305, 190) == map && at(375, 190) == map, "a turned element leaves the presses beside it");
+			require(at(50, 250) == map, "a text field without pointer events leaves its presses to the map");
+			require(at(140, 250) == map, "a label without pointer events leaves its presses to the map");
+			require(isInterface(50, 310), "a painted box takes its presses");
+			require(at(150, 310) == map, "what hangs out of a painted box does not paint there");
+			require(isInterface(50, 365), "an inset shadow takes the presses in its box");
+			require(at(150, 365) == map, "an outer shadow does not take the presses in its box");
+			require(isNode(350, 90, lowered) && at(350, 30) == map, "a moved button takes the presses where it is drawn");
 			paint(app);
 			gea::macos::MacosRenderer::instance().sync(view, body);
 			require(isInterface(350, 300), "a full-window background takes every press");
@@ -144,6 +213,10 @@ int main(int argc, char **argv)
 		class_addMethod(interface.class, @selector(acceptsFirstMouse:), imp_implementationWithBlock(^BOOL(id, NSEvent *) { return YES; }), "B@:@");
 		[NSApp finishLaunching];
 		[window orderBack:nil];
+		// AppKit clears a layer's transform the first time a window is displayed;
+		// the app's next frame puts it back.
+		[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+		gea::macos::MacosRenderer::instance().sync(view, body);
 		[window makeKeyWindow];
 		int number = 0;
 		auto send = [&](NSEventType type, int x, int y) {
@@ -163,6 +236,15 @@ int main(int argc, char **argv)
 		for (NSView *child in interface.subviews.firstObject.subviews)
 			if ([child isKindOfClass:NSTextField.class] && static_cast<NSTextField *>(child).editable) field = static_cast<NSTextField *>(child);
 		require(field && [window makeFirstResponder:field] && [window.firstResponder isKindOfClass:NSTextView.class], "the text field takes the keyboard");
+		// In reach of the program's own listeners, whatever is below.
+		click(50, 180);
+		require(movedClicks == 1 && clicks == 2 && map.downs == 0, "a click on a moved element must reach it");
+		// A button tracks the mouse itself, by its own bounds.
+		NSView *tracked = at(350, 90);
+		require([tracked isKindOfClass:NSButton.class] &&
+		        NSPointInRect([tracked convertPoint:NSMakePoint(350, 310) fromView:view], tracked.bounds),
+		        "a moved button must track the mouse where it is drawn");
+		clicks = 1;
 		click(350, 300);
 		require(![window.firstResponder isKindOfClass:NSTextView.class], "a press elsewhere must end the editing");
 		if (test == "map") {
@@ -180,6 +262,26 @@ int main(int argc, char **argv)
 		} else {
 			require(clicks == 2 && map.downs == 0, "the program must get every press");
 		}
+		// A scroll gesture stays with what it began over.
+		int wheels = 0;
+		tree.setEventListener(wheel, "wheel", [&](auto &event) { ++wheels; event.preventDefault(); });
+		auto scroll = [&](int x, int y, int phase) {
+			CGEventRef native = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, -10);
+			CGEventSetIntegerValueField(native, kCGScrollWheelEventIsContinuous, 1);
+			CGEventSetIntegerValueField(native, kCGScrollWheelEventScrollPhase, phase);
+			NSEvent *event = [NSEvent eventWithCGEvent:native];
+			CFRelease(native);
+			return gea::macos::dispatchWheelEvent(event, window, [view convertPoint:NSMakePoint(x, 400 - y) toView:nil]);
+		};
+		const int began = kCGScrollPhaseBegan, changed = kCGScrollPhaseChanged, ended = kCGScrollPhaseEnded;
+		require(scroll(250, 30, began) && scroll(350, 300, changed) && wheels == 2, "a gesture that began over an element stays its own");
+		scroll(350, 300, ended);
+		wheels = 0;
+		if (test == "map") {
+			require(!scroll(350, 300, began) && !scroll(250, 30, changed) && !scroll(250, 30, ended) && wheels == 0,
+			        "a gesture that began over the map stays the map's");
+		}
+		require(scroll(250, 30, 0) && wheels == 1, "a wheel without a gesture goes to what is under it");
 		[window orderOut:nil];
 		std::printf("extension views passed: %s\n", test.c_str());
 	}

@@ -31,13 +31,12 @@ std::unordered_map<int, gea::framework::identity::Owner> &jsxListeners()
 	return nodes;
 }
 
-// What the native views draw for a node (macos_renderer.mm).
-bool paints(int id)
+// What the native views draw of a node's box (macos_renderer.mm).
+bool boxPaints(int id)
 {
 	const Tree &tree = Tree::instance();
 	const Node &node = tree.node(id);
 	const auto &style = node.style;
-	if (node.type != NodeType::View && node.type != NodeType::VirtualList) return true;
 	// The boxes shown by a control or a picture of their own.
 	if (const char *tag = tree.tagName(id))
 		for (const char *native : {"input", "select", "stepper", "progress", "textarea", "vibrancy", "symbol", "svg"})
@@ -48,6 +47,13 @@ bool paints(int id)
 	if (style.border_alpha > 0)
 		for (int side = 0; side < 4; ++side)
 			if (computedBorderWidth(style, side) > 0) return true;
+	// An inset shadow is drawn in the box, an outer one only around it
+	// (applyBoxShadow).
+	if (rare.box_shadow_inset && rare.box_shadow_alpha > 0) return true;
+	for (const auto &shadow : rare.extra_box_shadows) {
+		if (shadow.alpha == 0) break;
+		if (shadow.inset) return true;
+	}
 	return false;
 }
 
@@ -61,7 +67,8 @@ bool listens(int id)
 	return tree.hasAttribute(id, "data-window-drag") || tree.hasAttribute(id, "data-window-action");
 }
 
-constexpr gea::apple::ClaimRules kRules{paints, listens, true};
+// The labels draw every text opaque, so each one paints.
+constexpr gea::apple::ClaimRules kRules{.boxPaints = boxPaints, .listens = listens, .wheel = true, .movesAndScales = true};
 
 // The renderer stamps the root's view, as every other, with its node.
 bool isInterfaceView(NSView *view) { return objc_getAssociatedObject(view, "gea.node_id") != nil; }
@@ -79,7 +86,7 @@ bool interfaceClaims(NSView *root, NSView *hit, NSPoint local)
 	if ([hit isKindOfClass:NSScroller.class]) return true;
 	const int x = static_cast<int>(std::floor(local.x));
 	const int y = static_cast<int>(std::floor(root.bounds.size.height - local.y));
-	return gea::apple::nodeClaimsPointer(nodeIdForView(hit), kRules) || gea::apple::interfacePaintsAt(x, y, kRules);
+	return gea::apple::interfaceClaims(nodeIdForView(hit), x, y, kRules);
 }
 
 }  // namespace

@@ -7,10 +7,11 @@
 // module graph says the program imports, a package's for one, and in those all
 // of these @import. The ones outside the app's folder keep their real paths, so
 // a relative url() still resolves beside the stylesheet. A family has one file
-// here: the app's own rules come before a package's, and among them the regular
-// weight and style, with Latin letters, wins. That is the choice of the font
-// generator of @geastack/core (generate-gea-embedded-fonts.mjs), which measures
-// and bakes the same families: keep the two alike.
+// here: the app's own rules come before a package's, and among them a file with
+// Latin letters wins, the one nearest to regular weight and style. That is the
+// choice of the font generator of @geastack/core
+// (generate-gea-embedded-fonts.mjs), which measures and bakes the same families:
+// keep the two alike.
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -87,6 +88,41 @@ function localUrlFile(url, cssFile) {
     if (isFile(file)) return file
   }
   return null
+}
+
+const isInside = (file, dir) => file === dir || file.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep)
+
+// The folder of the project a folder belongs to: its repository or workspace,
+// or else its package. Null when nothing marks one.
+function projectRootOf(start) {
+  let packageDir = null
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (['.git', 'pnpm-workspace.yaml'].some((name) => fs.existsSync(path.join(dir, name)))) return dir
+    const manifest = path.join(dir, 'package.json')
+    if (isFile(manifest)) {
+      packageDir ??= dir
+      try {
+        if (JSON.parse(fs.readFileSync(manifest, 'utf8')).workspaces) return dir
+      } catch {
+        // Not JSON: a package all the same.
+      }
+    }
+    if (dir === path.dirname(dir)) return packageDir
+  }
+}
+
+const INSTALLED_PACKAGE = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/
+
+// Whether a stylesheet may put a font file into the bundle: one of its own
+// project or of the app's, or of an installed package. An installed package's
+// stylesheet reaches only packages, not the app's files. Without this, a path
+// that climbs out of them would ship any font of the build machine.
+function mayBundle(file, cssFile, appRoot) {
+  if (INSTALLED_PACKAGE.test(path.dirname(file))) return true
+  if (INSTALLED_PACKAGE.test(path.dirname(cssFile))) return false
+  const roots = [path.dirname(cssFile), appRoot].filter(Boolean).map(projectRootOf)
+  // No project to tell inside from outside by.
+  return roots.includes(null) || roots.some((root) => isInside(file, root))
 }
 
 // Resolves a package's stylesheet as Vite does for an @import, so that its
@@ -168,13 +204,15 @@ function hasLatin(range) {
   return false
 }
 
-// The most regular of a family's rules, the first of equals. A family can be
-// split into files by unicode-range, with Latin seldom the first: a file
-// without it would leave most text to another font.
+// One rule of a family. A family can be split into files by unicode-range, with
+// Latin seldom the first: then only a file with Latin will do, whatever its
+// weight, since the others would leave most text to another font. Among those
+// the most regular one, the first of equals; null when no file is of use here.
 function chooseFace(faces) {
-  const nearest = Math.min(...faces.map(({ distance }) => distance))
-  const equals = faces.filter(({ distance }) => distance === nearest)
-  return equals.find(({ latin }) => latin) ?? equals[0]
+  const latin = faces.filter((face) => face.latin)
+  return (latin.length > 0 ? latin : faces)
+    .filter(({ file }) => file)
+    .sort((a, b) => a.distance - b.distance)[0] ?? null
 }
 
 // The rules of a family for a host that picks a file by weight: the chosen one
@@ -182,8 +220,9 @@ function chooseFace(faces) {
 // Latin: the host knows a file by its weight alone.
 function facesOfEveryWeight(faces) {
   const chosen = chooseFace(faces)
+  if (!chosen) return []
   const upright = (face) => face.distance < 10000
-  return [chosen, ...faces.filter((face) => face !== chosen && face.latin === chosen.latin && upright(face) === upright(chosen))]
+  return [chosen, ...faces.filter((face) => face !== chosen && face.file && face.latin === chosen.latin && upright(face) === upright(chosen))]
 }
 
 function fontFacesOf(css, cssFile) {
@@ -202,7 +241,8 @@ function fontFacesOf(css, cssFile) {
       .flatMap(({ value }) => [...value.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*))\s*\)/gi)])
       .map((url) => localUrlFile((url[1] ?? url[2] ?? url[3]).trim(), cssFile))
       .find((named) => named && /\.(ttf|otf)$/i.test(named))
-    if (file) faces.push({ family, file, distance: distanceFromRegular(valueOf), latin: hasLatin(valueOf('unicode-range')) })
+    // A rule without a usable file still says where the family's Latin is.
+    faces.push({ family, file: file ?? null, distance: distanceFromRegular(valueOf), latin: hasLatin(valueOf('unicode-range')) })
   }
   return faces
 }
@@ -252,13 +292,16 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
       const css = fs.readFileSync(cssFile, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
       ;(await cssImportFiles(css, cssFile, resolvePackageCss)).forEach(add)
       for (const face of fontFacesOf(css, cssFile)) {
+        if (face.file && !mayBundle(face.file, cssFile, appRoot))
+          throw new Error(`${cssFile}: the @font-face of "${face.family}" names a font outside the app and the stylesheet's package: ${face.file}. Copy the font next to the stylesheet.`)
         const key = face.family.toLowerCase()
         if (!families.has(key)) families.set(key, [[], []])
         families.get(key)[place].push(face)
       }
     }
   }
-  const faces = {}
+  // Not a plain object: a family can be called `__proto__`.
+  const faces = new Map()
   const files = []
   // The bundle is flat, and usually on a disk that ignores case: one file per
   // lower-case name.
@@ -267,28 +310,27 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
   const bundledNameOf = (file) => {
     const real = fs.realpathSync(file)
     for (const entry of bundled.values()) if (entry.real === real) return entry.name
-    let name = path.basename(file)
-    const taken = bundled.get(name.toLowerCase())
-    if (taken) {
-      // Two packages can bring the same font, or two fonts of one file name.
-      const hash = hashOf(real)
+    const written = path.basename(file)
+    const extension = path.extname(written)
+    let name = written
+    // Two packages can bring the same font, or two fonts of one file name.
+    for (let hash, copy = 1; bundled.has(name.toLowerCase()); copy += 1) {
+      const taken = bundled.get(name.toLowerCase())
+      hash ??= hashOf(real)
       if (isFile(taken.real) && hashOf(taken.real) === hash) return taken.name
-      const extension = path.extname(name)
-      name = `${path.basename(name, extension)}-${hash.slice(0, 12)}${extension}`
-      const again = bundled.get(name.toLowerCase())
-      if (again) return again.name
+      name = `${path.basename(written, extension)}-${hash.slice(0, 12)}${copy > 1 ? `-${copy}` : ''}${extension}`
     }
     bundled.set(name.toLowerCase(), { name, real })
     files.push({ file, name })
     return name
   }
   for (const [key, [ownFaces, importedFaces]] of families) {
-    const rules = ownFaces.length > 0 ? ownFaces : importedFaces
-    const names = (everyFace ? facesOfEveryWeight(rules) : [chooseFace(rules)]).map(({ file }) => bundledNameOf(file))
-    const unique = [...new Set(names)]
-    faces[key] = unique.length > 1 ? unique : unique[0]
+    const rules = chooseFace(ownFaces) ? ownFaces : importedFaces
+    const names = (everyFace ? facesOfEveryWeight(rules) : [chooseFace(rules)]).map((face) => face && bundledNameOf(face.file))
+    const unique = [...new Set(names)].filter(Boolean)
+    if (unique.length > 0) faces.set(key, unique.length > 1 ? unique : unique[0])
   }
-  if (everyFace) for (const [ownFaces, importedFaces] of families.values()) for (const { file } of [...ownFaces, ...importedFaces]) bundledNameOf(file)
+  if (everyFace) for (const [ownFaces, importedFaces] of families.values()) for (const { file } of [...ownFaces, ...importedFaces]) if (file) bundledNameOf(file)
   // A stylesheet can name a staged copy of a font, without its license: then
   // the license beside another rule's file counts, if that is the same font.
   const named = [...families.values()].flat(2).map(({ file }) => file)
@@ -297,5 +339,5 @@ export async function collectFontFaces({ appRoot, moduleGraphPath, staged = [], 
     const license = fontLicenseOf(entry.file) ?? named.filter(isCopy).map(fontLicenseOf).find(Boolean)
     if (license) entry.license = license
   }
-  return { faces, files }
+  return { faces: Object.fromEntries(faces), files }
 }

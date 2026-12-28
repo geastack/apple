@@ -84,13 +84,19 @@ function isObject(item) {
 
 // The manifest names the fonts of the last build, so removed @font-face rules do
 // not leave stale resources in the app bundle.
-const { faces, files } = await collectFontFaces({
-  appRoot: appDirs.at(-1),
-  moduleGraphPath: value('--module-graph') && path.resolve(value('--module-graph')),
-  geaCore: value('--gea-core'),
-  sharedDirs: [...appDirs.slice(0, -1), ...sharedCssDirs],
-  everyFace: true,
-})
+let collected
+try {
+  collected = await collectFontFaces({
+    appRoot: appDirs.at(-1),
+    moduleGraphPath: value('--module-graph') && path.resolve(value('--module-graph')),
+    geaCore: value('--gea-core'),
+    sharedDirs: [...appDirs.slice(0, -1), ...sharedCssDirs],
+    everyFace: true,
+  })
+} catch (error) {
+  fail(error.message)
+}
+const { faces, files } = collected
 const desiredFonts = new Map(files.map(({ file, name }) => [name, file]))
 const fontAliases = new Map(Object.entries(faces))
 // Preserve licenses alongside packaged font bytes, using a font-specific name

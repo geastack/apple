@@ -40,32 +40,49 @@ bool covers(const Node &node, const Node &area)
 	       node.layout.y + node.layout.height >= area.layout.y + area.layout.height;
 }
 
-void paintOver(BackdropColor &under, gea::framework::graphics::pixel::native_t color, double alpha)
+void paintOver(BackdropColor &under, const BackdropColor &over)
 {
-	int r, g, b, a;
-	gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
-	const double kept = under.alpha * (1 - alpha);
-	const double total = alpha + kept;
+	const double kept = under.alpha * (1 - over.alpha);
+	const double total = over.alpha + kept;
 	if (total <= 0) return;
-	under.red = (r / 255.0 * alpha + under.red * kept) / total;
-	under.green = (g / 255.0 * alpha + under.green * kept) / total;
-	under.blue = (b / 255.0 * alpha + under.blue * kept) / total;
+	under.red = (over.red * over.alpha + under.red * kept) / total;
+	under.green = (over.green * over.alpha + under.green * kept) / total;
+	under.blue = (over.blue * over.alpha + under.blue * kept) / total;
 	under.alpha = total;
 }
 
-void collectBackdrop(BackdropColor &out, const Tree &tree, int id, const Node &area, double opacity)
+BackdropColor colorOf(const BackgroundPaint &paint)
+{
+	int r, g, b, a;
+	pixel::unpackNative8(paint.color, &r, &g, &b, &a);
+	return {r / 255.0, g / 255.0, b / 255.0, paint.alpha / 255.0};
+}
+
+// Whether the native view of an element cuts what hangs out of it
+// (applyViewStyle in renderer/view_reconciler.mm).
+bool clips(const Node &node)
+{
+	if (node.style.overflow == 1 || node.style.overflow == 2) return true;
+	for (int corner = 0; corner < 4; ++corner)
+		if (node.style.border_radius[corner] > 0) return true;
+	return false;
+}
+
+// What an element and those in it paint over all of `area`. They fade as one
+// picture, as the native view does: `opacity` counts once, for what is left of
+// them when they are drawn over each other.
+BackdropColor backdropOf(const Tree &tree, int id, const Node &area)
 {
 	const Node &node = tree.node(id);
-	if (node.style.display == 1 || !covers(node, area)) return;
-	opacity *= node.style.opacity / 255.0;
-	if (opacity <= 0) return;
-	const BackgroundPaint paint = backgroundPaint(node);
-	if (paint.alpha > 0) paintOver(out, paint.color, opacity * paint.alpha / 255.0);
-	// Layout boxes stay where they are when their parent scrolls, so in a
-	// scrolled element they no longer say what covers the area.
-	if (node.layout.scroll_x != 0 || node.layout.scroll_y != 0) return;
-	for (int child = node.first_child; child >= 0; child = tree.node(child).next_sibling)
-		collectBackdrop(out, tree, child, area, opacity);
+	if (node.style.display == 1 || node.style.opacity == 0) return {};
+	BackdropColor out;
+	if (covers(node, area)) out = colorOf(backgroundPaint(node));
+	else if (clips(node)) return {};
+	// The layout has a scrolled element's children where they are on the screen.
+	for (int child = node.first_child; child >= 0 && child < tree.nodeCount(); child = tree.node(child).next_sibling)
+		paintOver(out, backdropOf(tree, child, area));
+	out.alpha *= node.style.opacity / 255.0;
+	return out;
 }
 
 // The background of an element as one colour, wherever it is painted: behind the
@@ -105,10 +122,8 @@ BackgroundPaint textPaint(const Node &node)
 	const Tree &tree = Tree::instance();
 	for (const Node *element = &node;;) {
 		if (StyleValues::hasTextBackgroundClip(element->style)) {
-			const BackgroundPaint behind = flatBackground(*element);
-			BackdropColor out;
-			paintOver(out, behind.color, behind.alpha / 255.0);
-			paintOver(out, text.color, text.alpha / 255.0);
+			BackdropColor out = colorOf(flatBackground(*element));
+			paintOver(out, colorOf(text));
 			const auto channel = [](double value) { return static_cast<int>(std::lround(value * 255)); };
 			return {pixel::packNative8(channel(out.red), channel(out.green), channel(out.blue), 255),
 			        static_cast<std::uint8_t>(channel(out.alpha))};
@@ -134,11 +149,9 @@ bool mountedRootBackgroundColor(gea::framework::graphics::pixel::native_t *outCo
 
 BackdropColor interfaceBackdrop()
 {
-	BackdropColor out;
 	const Tree &tree = Tree::instance();
 	const int root = tree.mountedRoot();
-	if (root >= 0 && root < tree.nodeCount()) collectBackdrop(out, tree, root, tree.node(root), 1);
-	return out;
+	return root >= 0 && root < tree.nodeCount() ? backdropOf(tree, root, tree.node(root)) : BackdropColor{};
 }
 
 }  // namespace gea::ios

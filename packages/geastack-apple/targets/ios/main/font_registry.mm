@@ -106,6 +106,8 @@ id descriptorForFontFile(NSString *file)
 	return descriptor;
 }
 
+// The fonts made for a family's file, by size. Measuring a text asks for its
+// font twice, and a label once more.
 UIFont *declaredFontForFamily(NSString *family, CGFloat size)
 {
 	NSString *file = declaredFontFaces()[family.lowercaseString];
@@ -120,8 +122,18 @@ UIFont *declaredFontForFamily(NSString *family, CGFloat size)
 		descriptors[file] = descriptor;
 	}
 	if (descriptor == NSNull.null) return nil;
+	static NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, UIFont *> *> *fontsByFile;
+	if (!fontsByFile) fontsByFile = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSNumber *, UIFont *> *fonts = fontsByFile[file];
+	if (!fonts) fonts = fontsByFile[file] = [NSMutableDictionary dictionary];
+	UIFont *font = fonts[@(size)];
+	if (font) return font;
 	// CTFont and UIFont are toll-free bridged.
-	return (UIFont *)CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)descriptor, size, NULL));
+	font = (UIFont *)CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)descriptor, size, NULL));
+	// An animated font size must not fill it.
+	if (fonts.count >= 64) [fonts removeAllObjects];
+	if (font) fonts[@(size)] = font;
+	return font;
 }
 
 UIFont *fontForFamily(NSString *family, CGFloat size)

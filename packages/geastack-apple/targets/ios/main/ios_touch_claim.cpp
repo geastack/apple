@@ -12,27 +12,25 @@ namespace {
 
 using namespace gea::embedded::ui;
 
-// What the native views draw for a node (renderer/view_reconciler.mm).
-bool paints(int id)
+// What the native views draw (renderer/view_reconciler.mm, native_label.mm).
+bool boxPaints(int id)
 {
 	const Node &node = Tree::instance().node(id);
-	if (node.type != NodeType::View) return true;
 	return backgroundPaint(node).alpha > 0 ||
 	       (uniformBorderWidth(node.style) > 0 && node.style.border_alpha > 0);
 }
 
-constexpr gea::apple::ClaimRules kRules{paints};
+bool textPaints(int id) { return textPaint(Tree::instance().node(id)).alpha > 0; }
+
+constexpr gea::apple::ClaimRules kRules{.boxPaints = boxPaints, .textPaints = textPaints};
 
 }  // namespace
 
-bool nodeClaimsTouch(int node) { return gea::apple::nodeClaimsPointer(node, kRules); }
+bool interfaceClaimsTouchOn(int node, int x, int y) { return gea::apple::interfaceClaims(node, x, y, kRules); }
 
-bool interfacePaintsAt(int x, int y) { return gea::apple::interfacePaintsAt(x, y, kRules); }
+bool interfaceClaimsTouch(int x, int y) { return interfaceClaimsTouchOn(Tree::instance().hitTestNode(x, y), x, y); }
 
-bool interfaceClaimsTouch(int x, int y)
-{
-	return nodeClaimsTouch(Tree::instance().hitTestNode(x, y)) || interfacePaintsAt(x, y);
-}
+bool ignoresTouches(int node) { return gea::apple::ignoresPointers(node); }
 
 }  // namespace gea::ios
 

@@ -115,6 +115,9 @@ bool attributedStringHasTextDecoration(NSAttributedString *value)
 @property(nonatomic, assign) int nodeId;
 @property(nonatomic, assign) BOOL syncingFromTree;
 @property(nonatomic, assign) UIEdgeInsets textInsets;
+// `pointer-events: none`: touches go to what is below. The program can still
+// focus the field, which UIKit refuses with userInteractionEnabled off.
+@property(nonatomic, assign) BOOL ignoresTouches;
 @end
 
 @implementation GeaNativeInputField
@@ -142,6 +145,11 @@ bool attributedStringHasTextDecoration(NSAttributedString *value)
 		[self addTarget:self action:@selector(editingChanged:) forControlEvents:UIControlEventEditingChanged];
 	}
 	return self;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event
+{
+	return !self.ignoresTouches && [super pointInside:point withEvent:event];
 }
 
 - (CGRect)textRectForBounds:(CGRect)bounds
@@ -448,9 +456,22 @@ int tvRemoteButtonForPress(UIPressType type)
 // the notch and the home indicator.
 @interface GeaSafeAreaBackdropView : UIView
 @property(nonatomic, assign) CGRect safeFrame;
+- (void)setBackdrop:(const gea::ios::BackdropColor &)color;
 @end
 
-@implementation GeaSafeAreaBackdropView
+@implementation GeaSafeAreaBackdropView {
+	gea::ios::BackdropColor _backdrop;
+}
+
+// Called every frame: the layer, as large as the window, is only touched when
+// the colour changes.
+- (void)setBackdrop:(const gea::ios::BackdropColor &)color
+{
+	if (color == _backdrop) return;
+	_backdrop = color;
+	static_cast<CAShapeLayer *>(self.layer).fillColor =
+	    [UIColor colorWithRed:color.red green:color.green blue:color.blue alpha:color.alpha].CGColor;
+}
 
 + (Class)layerClass
 {
@@ -617,6 +638,7 @@ int tvRemoteButtonForPress(UIPressType type)
 		                                    static_cast<CGFloat>(std::max<int>(0, node.style.padding[1])) * canvasScale);
 		field.hidden = (node.style.display == 1 || node.style.opacity == 0 || w <= 0 || h <= 0);
 		field.userInteractionEnabled = !field.hidden;
+		field.ignoresTouches = gea::ios::ignoresTouches(nodeId);
 		field.alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
 		const gea::ios::BackgroundPaint background = gea::ios::backgroundPaint(node);
 		field.backgroundColor = background.alpha > 0 ? rgb565ToUIColor(background.color, background.alpha) : UIColor.clearColor;
@@ -961,8 +983,7 @@ int tvRemoteButtonForPress(UIPressType type)
 	}
 	self.safeAreaBackdrop.hidden = NO;
 	self.safeAreaBackdrop.safeFrame = self.displayView.frame;
-	static_cast<CAShapeLayer *>(self.safeAreaBackdrop.layer).fillColor =
-	    [UIColor colorWithRed:color.red green:color.green blue:color.blue alpha:color.alpha].CGColor;
+	[self.safeAreaBackdrop setBackdrop:color];
 }
 
 - (void)raiseDisplayView
@@ -1202,7 +1223,12 @@ int tvRemoteButtonForPress(UIPressType type)
 			self.extensionLayout = layout;
 			gea_uikit_host_layout(rootSize.width, rootSize.height, scale);
 		}
-		if (!gea_uikit_host_begin_frame()) return;
+		if (!gea_uikit_host_begin_frame()) {
+			// No frame for the program, but an extension can have added a view,
+			// which must not stay over the interface until the next one.
+			[self layerDisplayViewForExtensions];
+			return;
+		}
 		gea::framework::app::Application::frame(nowMs);
 		gea_uikit_host_end_frame();
 	} else {

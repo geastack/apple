@@ -10,10 +10,11 @@ namespace gea::ios {
 // not take every touch.
 bool interfaceClaimsTouch(int x, int y);
 
-// Whether any element paints at a point, the topmost or one below it.
-bool interfacePaintsAt(int x, int y);
+// The same, given the element a hit test found there (-1: none).
+bool interfaceClaimsTouchOn(int node, int x, int y);
 
-// The same question for the element a hit test found (-1: none).
-bool nodeClaimsTouch(int node);
+// Whether touches go through an element: it or one it is in has
+// `pointer-events: none`.
+bool ignoresTouches(int node);
 
 }  // namespace gea::ios
