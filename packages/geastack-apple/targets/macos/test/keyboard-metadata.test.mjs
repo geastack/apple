@@ -160,6 +160,20 @@ int main() { @autoreleasepool {
  assert(defaults.keyWindowSpy.nextCount==1&&defaults.keyWindowSpy.previousCount==1);
  [defaults keyDown:key(NSEventTypeKeyDown,6,@"z",NSEventModifierFlagCommand)];
  assert(fallback.count==1);
+ // Document listeners can accept a key, including held-key repeats, without
+ // asking the next responder to process it again (AppKit's alert sound).
+ int accepted=0;
+ // geatsc passes the event by value. Copies share its cancellation flags.
+ setDocumentEventListener("keydown",[&](auto e){
+  if((e.keyCode==87 || e.keyCode==38) && !e.metaKey){++accepted;e.preventDefault();}
+ });
+ [defaults keyDown:key(NSEventTypeKeyDown,13,@"w")];
+ [defaults keyDown:key(NSEventTypeKeyDown,13,@"w",0,true)];
+ [defaults keyDown:key(NSEventTypeKeyDown,126,@"\uF700")];
+ assert(accepted==3 && fallback.count==1);
+ [defaults keyDown:key(NSEventTypeKeyDown,13,@"w",NSEventModifierFlagCommand)];
+ assert(accepted==3 && fallback.count==2);
+ resetDocumentEventListeners();
  tree.setEventListener(root,"keydown",[](auto &e){e.preventDefault();});
  [defaults keyDown:key(NSEventTypeKeyDown,48,@"\t")];
  assert(defaults.keyWindowSpy.nextCount==1);

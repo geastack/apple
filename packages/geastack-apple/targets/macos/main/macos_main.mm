@@ -418,6 +418,9 @@ static void installStorageProviders()
 @property(nonatomic, strong) NSTimer *frameTimer;
 // window.json `vsync: false`: frames run uncapped instead of at the display's cadence.
 @property(nonatomic) BOOL vsyncDisabled;
+@property(nonatomic) NSUInteger framesInFlight;
+@property(nonatomic) BOOL gpuPaced;
+@property(nonatomic) CFTimeInterval nextHiddenTick;
 @property(nonatomic, strong) CADisplayLink *frameDisplayLink API_AVAILABLE(macos(14.0));
 @property(nonatomic, strong) GeaSplitShell *splitShell;
 @property(nonatomic, strong) id geaToolbarDelegate; // NSToolbar.delegate is weak; retain it here
@@ -425,6 +428,8 @@ static void installStorageProviders()
 @property(nonatomic, assign) double geaProfileApplicationMs;
 - (void)installNativeRootView:(NSView *)view;
 - (void)startFrameTimer;
+- (void)tick;
+- (dispatch_block_t)geaBeginGPUFrame;
 - (void)updateDisplayLinkRate API_AVAILABLE(macos(14.0));
 @end
 
@@ -702,6 +707,24 @@ static void startStallWatchdog()
 	}).detach();
 }
 
+// Keep at most two ordinary scene frames in flight. GPU completion gives
+// the host permission to render again, independently of window presentation.
+- (dispatch_block_t)geaBeginGPUFrame
+{
+	self.gpuPaced = YES;
+	self.framesInFlight++;
+	return ^{
+		dispatch_async(dispatch_get_main_queue(), ^{
+			const BOOL resume = self.framesInFlight == 2;
+			self.framesInFlight--;
+			if (resume && self.frameTimer && (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
+			    !gea::macos::thermalright::enabled()) {
+				@autoreleasepool { [self tick]; }
+			}
+		});
+	};
+}
+
 - (void)startFrameTimer
 {
 	static bool watchdogStarted = false;
@@ -740,16 +763,28 @@ static void startStallWatchdog()
 	                                          repeats:YES
 	                                            block:^(NSTimer *t) {
 		(void)t;
-		if (!uncapped) {
+		if (!uncapped || thermalrightTarget) {
 			[weakSelf tick];
+			return;
+		}
+		// A fully covered window gets no presented frames. Continue simulation
+		// at the normal background cadence without a GPU completion loop.
+		if (weakSelf.gpuPaced && !(weakSelf.window.occlusionState & NSWindowOcclusionStateVisible)) {
+			const auto now = CACurrentMediaTime();
+			if (weakSelf.framesInFlight < 2 && now >= weakSelf.nextHiddenTick) {
+				weakSelf.nextHiddenTick = now + 1.0 / 60.0;
+				@autoreleasepool { [weakSelf tick]; }
+			}
 			return;
 		}
 		// The run loop fires even a 1/960 s timer only ~120 times a second, so
 		// uncapped, each fire runs frames back to back for up to ~6 ms and then
 		// returns so input and window events are still serviced.
 		const auto burstEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
-		do [weakSelf tick];
-		while (std::chrono::steady_clock::now() < burstEnd);
+		do {
+			if (weakSelf.framesInFlight >= 2) break;
+			@autoreleasepool { [weakSelf tick]; }
+		} while (std::chrono::steady_clock::now() < burstEnd);
 	}];
 	self.frameTimer.tolerance = thermalrightTarget ? 0.001 : 0.0;
 	[[NSRunLoop currentRunLoop] addTimer:self.frameTimer forMode:NSRunLoopCommonModes];
@@ -1462,7 +1497,7 @@ static void startStallWatchdog()
 	gea::embedded::ui::dispatchWindowLifecycleEvent(gea::framework::events::PointerEventType::WindowResize);
 	// Sync immediately on resize end too; the live-mode timer covers the
 	// drag, this handles the final snap.
-	[self tick];
+	if (self.framesInFlight < 2) [self tick];
 }
 
 - (void)walkAndLogSubviews:(NSView *)view indent:(NSString *)indent

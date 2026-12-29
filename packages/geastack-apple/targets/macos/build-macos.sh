@@ -533,6 +533,7 @@ NODE
 }
 
 # Run the JSX → C++ pipeline for the app.
+THREE_METAL_DIR=""
 generate_app() {
   local id="$1"
   local outDir="$2"
@@ -549,6 +550,22 @@ generate_app() {
   if [[ -z "$appDir" || ! -f "$appDir/$entry" ]]; then
     echo "Skipping '$id' — no $entry under $appDir" >&2
     return 1
+  fi
+  # Core uses the same manifest opt-in to select the Three module aliases.
+  # Build the translator before geatsc emits its program pack. The driver
+  # archive belongs to this output namespace, including on incremental builds.
+  local metalBuilder
+  metalBuilder="$(node -e '
+    const manifest = require(process.argv[1])
+    if (manifest.gea?.geaThreejs === true) {
+      const resolve = require("node:module").createRequire(process.argv[1]).resolve
+      console.log(resolve("@geastack/gea-threejs/native-metal/build"))
+    }
+  ' "$appDir/package.json")" || return 1
+  if [[ -n "$metalBuilder" && "${GEA_THREE_ENGINE:-metal}" == metal ]]; then
+    export GEA_THREE_ENGINE=metal
+    THREE_METAL_DIR="$outDir/gea/three"
+    macos_run_tracked_child node "$metalBuilder" --out "$THREE_METAL_DIR" "$ROOT_DIR/targets/macos/include" || return 1
   fi
   local extraArgs=()
   local buildConfig="$outDir/gea-build-config.json"
@@ -616,6 +633,12 @@ GEA_APP_PLUGIN_FINGERPRINT=$(node -e 'process.stdout.write(JSON.parse(process.ar
     envSignature="$envSignature
 GEA_GEATSC_FINGERPRINT=$(tree_fingerprint "$(dirname "$GEA_GEATSC_BIN")")"
   fi
+  if [[ -n "$THREE_METAL_DIR" ]]; then
+    envSignature="$envSignature
+GEA_THREE_ENGINE=metal
+GEA_THREE_METAL_CONTEXT=${GEA_THREE_METAL_CONTEXT:-0}
+GEA_DOM_CANVAS=$(shasum -a 256 "$GEA_CORE/scripts/dom-canvas.mts")"
+  fi
   local newer=""
   local generatedNow=0
   local sourceList="$outDir/geatsc-sources.txt"
@@ -661,6 +684,12 @@ GEA_GEATSC_FINGERPRINT=$(tree_fingerprint "$(dirname "$GEA_GEATSC_BIN")")"
         newer="${newer:-env:apple-native-runtime-state}"
       elif ! apple_native_cached_output_is_current "$outDir" "$cachedAppleState"; then
         newer="${newer:-env:apple-native-output-inconsistent}"
+      fi
+    fi
+    if [[ -n "$THREE_METAL_DIR" && "$moduleGraphOnly" != "1" ]]; then
+      if [[ ! -s "$THREE_METAL_DIR/gea-three-programs.metal" ||
+            ( "${GEA_THREE_METAL_CONTEXT:-0}" == 1 && ! -s "$THREE_METAL_DIR/gea-three-gl.metal" ) ]]; then
+        newer="${newer:-missing:metal-programs}"
       fi
     fi
     if [[ "$moduleGraphOnly" == "1" && ! -f "$outDir/module-graph/gea-module-graph.json" ]]; then
@@ -1960,6 +1989,10 @@ fi
 APP_LINK_JSON="$(node "$GEA_CLI" apps inspect "$APP_ID" --json)"
 APP_LINK_RECORD="$(node -e 'const a=JSON.parse(process.argv[1]);const c=a.nativeLink?.macos;if(!c)throw Error("CLI lacks validated macos nativeLink");process.stdout.write(JSON.stringify(c))' "$APP_LINK_JSON")"
 APP_NATIVE_LIBRARIES=()
+if [[ -n "$THREE_METAL_DIR" ]]; then
+  APP_NATIVE_LIBRARIES+=("$THREE_METAL_DIR/libgea-metal.a")
+  LINK_FRAMEWORKS+=(-framework Metal -framework QuartzCore)
+fi
 while IFS= read -r library; do [[ -z "$library" ]] || APP_NATIVE_LIBRARIES+=("$library"); done < <(node -e 'for(const p of JSON.parse(process.argv[1]).nativeLibraries)console.log(p)' "$APP_LINK_RECORD")
 while IFS= read -r framework; do [[ -z "$framework" ]] || LINK_FRAMEWORKS+=(-framework "$framework"); done < <(node -e 'for(const p of JSON.parse(process.argv[1]).frameworks)console.log(p)' "$APP_LINK_RECORD")
 # SDK libraries by name (nativeSystemLibraries: "z" links the SDK's libz).
@@ -2222,6 +2255,16 @@ if [[ -n "$SINGLE_APP_DIR" ]]; then
       BUNDLE_CONTENT_CHANGED=1
     fi
   done <<< "$PACKAGE_BUILDS"
+fi
+if [[ -n "$THREE_METAL_DIR" ]]; then
+  packs=(gea-three-programs.metal)
+  if [[ "${GEA_THREE_METAL_CONTEXT:-0}" == 1 ]]; then packs+=(gea-three-gl.metal); fi
+  for pack in "${packs[@]}"; do
+    if ! cmp -s "$THREE_METAL_DIR/$pack" "$RES_DIR/$pack"; then
+      cp "$THREE_METAL_DIR/$pack" "$RES_DIR/$pack"
+      BUNDLE_CONTENT_CHANGED=1
+    fi
+  done
 fi
 timing_mark resources
 
