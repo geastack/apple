@@ -26,6 +26,7 @@ try {
   const resourcesDir = path.join(root, 'Resources')
   fs.mkdirSync(path.join(appDir, 'fonts'), { recursive: true })
   fs.writeFileSync(path.join(appDir, 'fonts', 'Sans.ttf'), 'sans')
+  fs.writeFileSync(path.join(appDir, 'fonts', 'Mono-OFL.txt'), 'mono license')
   fs.writeFileSync(path.join(appDir, 'fonts', 'Mono-Regular.ttf'), 'regular')
   fs.writeFileSync(path.join(appDir, 'fonts', 'Mono-Bold.ttf'), 'bold')
   fs.writeFileSync(
@@ -36,10 +37,16 @@ try {
       // A repeated rule for a face already listed adds nothing.
       "@font-face { font-family: 'Mono'; src: url('./fonts/Mono-Regular.ttf'); }\n",
   )
-  const args = ['--resources-dir', resourcesDir, '--manifest', path.join(root, 'build', 'resources.json'), '--app-dir', appDir]
+  const staged = path.join(root, 'staged')
+  fs.mkdirSync(staged)
+  fs.writeFileSync(path.join(staged, 'Mono-Regular.ttf'), 'regular')
+  fs.writeFileSync(path.join(staged, 'style.css'), "@font-face { font-family: 'Mono'; src: url('./Mono-Regular.ttf'); }")
+  const args = ['--app-dir', staged, '--resources-dir', resourcesDir, '--manifest', path.join(root, 'build', 'resources.json'), '--app-dir', appDir]
 
   assert.match(sync(args), /changed=1/)
   const aliases = JSON.parse(fs.readFileSync(path.join(resourcesDir, 'font-aliases.json'), 'utf8'))
+  assert.equal(fs.readFileSync(path.join(resourcesDir, 'FontLicenses', 'Mono-Regular.ttf.license.txt'), 'utf8'), 'mono license')
+  assert.equal(fs.existsSync(path.join(resourcesDir, 'FontLicenses', 'Sans.ttf.license.txt')), false)
   assert.deepEqual(aliases, { sans: 'Sans.ttf', mono: ['Mono-Regular.ttf', 'Mono-Bold.ttf'] })
   for (const [file, bytes] of [['Sans.ttf', 'sans'], ['Mono-Regular.ttf', 'regular'], ['Mono-Bold.ttf', 'bold']]) {
     assert.equal(fs.readFileSync(path.join(resourcesDir, 'Fonts', file), 'utf8'), bytes, `${file} is bundled`)

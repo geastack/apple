@@ -10,6 +10,8 @@
     "@geastack/geatsc-plugin-gea": "^0.1.46"
   },
   "scripts": {
+    "ci:build": "npm --prefix packages/geastack-apple run build && npm --prefix packages/geatsc-plugin-apple-native run build && npm --prefix packages/geajs-apple-swiftui run build",
+    "ci:test": "node scripts/check-host.mjs",
     "test": "for f in $(git ls-files | grep -E '(^|/)(test[-_][^/]*|[^/]*\\.test)\\.mjs$'); do echo \"==> $f\"; node \"$f\" || exit 1; done"
   },
   "devDependencies": {

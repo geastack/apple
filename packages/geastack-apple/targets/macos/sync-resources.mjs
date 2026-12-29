@@ -148,11 +148,16 @@ function visitCss(cssPath) {
       if (!files.includes(basename)) files.push(basename)
       fontAliases.set(alias, files)
     }
-    if (!desiredFonts.has(basename)) {
-      desiredFonts.set(basename, resolved)
+    if (!desiredFonts.has(basename)) desiredFonts.set(basename, resolved)
+    // The module graph may point to a staged font without its license.
+    // Accept a license from the original directory only for identical bytes.
+    const selected = desiredFonts.get(basename)
+    if (!desiredFontLicenses.has(`${basename}.license.txt`) &&
+        (selected === resolved || fs.readFileSync(selected).equals(fs.readFileSync(resolved)))) {
       // Preserve licenses alongside packaged font bytes, using a font-specific
       // name so independent families with OFL.txt cannot overwrite each other.
-      for (const name of ['OFL.txt', 'LICENSE.txt', 'LICENSE']) {
+      const familyName = path.parse(basename).name.split('-')[0]
+      for (const name of [`${familyName}-OFL.txt`, 'OFL.txt', 'LICENSE.txt', 'LICENSE']) {
         const license = path.join(path.dirname(resolved), name)
         if (fs.existsSync(license) && fs.statSync(license).isFile()) {
           desiredFontLicenses.set(`${basename}.license.txt`, license)

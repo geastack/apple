@@ -418,6 +418,9 @@ static void installStorageProviders()
 @property(nonatomic, strong) NSTimer *frameTimer;
 // window.json `vsync: false`: frames run uncapped instead of at the display's cadence.
 @property(nonatomic) BOOL vsyncDisabled;
+@property(nonatomic) NSUInteger framesInFlight;
+@property(nonatomic) BOOL gpuPaced;
+@property(nonatomic) CFTimeInterval nextHiddenTick;
 @property(nonatomic, strong) CADisplayLink *frameDisplayLink API_AVAILABLE(macos(14.0));
 @property(nonatomic, strong) GeaSplitShell *splitShell;
 @property(nonatomic, strong) id geaToolbarDelegate; // NSToolbar.delegate is weak; retain it here
@@ -425,6 +428,11 @@ static void installStorageProviders()
 @property(nonatomic, assign) double geaProfileApplicationMs;
 - (void)installNativeRootView:(NSView *)view;
 - (void)startFrameTimer;
+- (void)tick;
+- (void)tickAt:(int)timestampMs;
+@property(nonatomic) int lastFrameMs;
+@property(nonatomic) double geaTraceTick, geaTraceLink, geaTraceTarget;
+- (dispatch_block_t)geaBeginGPUFrame;
 - (void)updateDisplayLinkRate API_AVAILABLE(macos(14.0));
 @end
 
@@ -702,6 +710,24 @@ static void startStallWatchdog()
 	}).detach();
 }
 
+// Keep at most two ordinary scene frames in flight. GPU completion gives
+// the host permission to render again, independently of window presentation.
+- (dispatch_block_t)geaBeginGPUFrame
+{
+	self.gpuPaced = YES;
+	self.framesInFlight++;
+	return ^{
+		dispatch_async(dispatch_get_main_queue(), ^{
+			const BOOL resume = self.framesInFlight == 2;
+			self.framesInFlight--;
+			if (resume && self.frameTimer && (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
+			    !gea::macos::thermalright::enabled()) {
+				@autoreleasepool { [self tick]; }
+			}
+		});
+	};
+}
+
 - (void)startFrameTimer
 {
 	static bool watchdogStarted = false;
@@ -714,6 +740,22 @@ static void startStallWatchdog()
 	// window.json `vsync: false` drops the display-link cadence for the fast
 	// timer, so a renderer presenting with swap interval 0 runs uncapped.
 	const BOOL uncapped = self.vsyncDisabled;
+	// Observe the window clock during an uncapped Metal trace. This link
+	// never calls tick or gates a GPU submission.
+	const char *traceMode = std::getenv("GEA_METAL_FRAME_TRACE");
+	if (uncapped && traceMode) {
+		if (@available(macOS 14.0, *)) {
+			CADisplayLink *probe = [self.window displayLinkWithTarget:self selector:@selector(observeRefresh:)];
+			const float hz = self.window.screen.maximumFramesPerSecond;
+			if (hz > 0) probe.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+			[probe addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+			const int probeSeconds = std::strcmp(traceMode, "minute") == 0 ? 76 : 15;
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, probeSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+				[probe invalidate];
+				self.geaTraceLink = self.geaTraceTarget = 0;
+			});
+		}
+	}
 	if (!thermalrightTarget && !uncapped) {
 		if (@available(macOS 14.0, *)) {
 			if (self.frameDisplayLink) return;
@@ -740,16 +782,28 @@ static void startStallWatchdog()
 	                                          repeats:YES
 	                                            block:^(NSTimer *t) {
 		(void)t;
-		if (!uncapped) {
+		if (!uncapped || thermalrightTarget) {
 			[weakSelf tick];
+			return;
+		}
+		// A fully covered window gets no presented frames. Continue simulation
+		// at the normal background cadence without a GPU completion loop.
+		if (weakSelf.gpuPaced && !(weakSelf.window.occlusionState & NSWindowOcclusionStateVisible)) {
+			const auto now = CACurrentMediaTime();
+			if (weakSelf.framesInFlight < 2 && now >= weakSelf.nextHiddenTick) {
+				weakSelf.nextHiddenTick = now + 1.0 / 60.0;
+				@autoreleasepool { [weakSelf tick]; }
+			}
 			return;
 		}
 		// The run loop fires even a 1/960 s timer only ~120 times a second, so
 		// uncapped, each fire runs frames back to back for up to ~6 ms and then
 		// returns so input and window events are still serviced.
 		const auto burstEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
-		do [weakSelf tick];
-		while (std::chrono::steady_clock::now() < burstEnd);
+		do {
+			if (weakSelf.framesInFlight >= 2) break;
+			@autoreleasepool { [weakSelf tick]; }
+		} while (std::chrono::steady_clock::now() < burstEnd);
 	}];
 	self.frameTimer.tolerance = thermalrightTarget ? 0.001 : 0.0;
 	[[NSRunLoop currentRunLoop] addTimer:self.frameTimer forMode:NSRunLoopCommonModes];
@@ -763,16 +817,28 @@ static void startStallWatchdog()
 	self.frameDisplayLink.preferredFrameRateRange = CAFrameRateRangeMake(fps, fps, fps);
 }
 
+- (void)observeRefresh:(CADisplayLink *)displayLink API_AVAILABLE(macos(14.0))
+{
+	self.geaTraceLink = displayLink.timestamp;
+	self.geaTraceTarget = displayLink.targetTimestamp;
+}
+
 - (void)displayLinkDidFire:(CADisplayLink *)displayLink
 {
+	self.geaTraceLink = displayLink.timestamp;
+	self.geaTraceTarget = displayLink.targetTimestamp;
+	// CADisplayLink timestamps use the Core Animation clock. Convert once
+	// to the same epoch as Gea timers, without sampling callback jitter.
+	static const double origin = CACurrentMediaTime() - gea_embedded_now_ms() / 1000.0;
+	const int frameMs = static_cast<int>(std::lround((displayLink.timestamp - origin) * 1000.0));
 	static const bool profile = std::getenv("GEA_NATIVE_FRAME_PROFILE") != nullptr;
 	if (!profile) {
-		[self tick];
+		[self tickAt:frameMs];
 		return;
 	}
 	using Clock = std::chrono::steady_clock;
 	const auto begin = Clock::now();
-	[self tick];
+	[self tickAt:frameMs];
 	const auto end = Clock::now();
 	static auto windowStart = begin;
 	static double totalMs = 0.0;
@@ -821,6 +887,13 @@ static void startStallWatchdog()
 
 - (void)tick
 {
+	if (!self.vsyncDisabled) self.geaTraceLink = self.geaTraceTarget = 0;
+	[self tickAt:gea_embedded_now_ms()];
+}
+
+- (void)tickAt:(int)timestampMs
+{
+	self.geaTraceTick = CACurrentMediaTime();
 	gLastTickAt.store(CFAbsoluteTimeGetCurrent());
 	gea::macos::background_test::checkApplication(NSApp);
 	// System shell hooks (no-ops without one): a shell asking this process to
@@ -843,7 +916,10 @@ static void startStallWatchdog()
 	using Clock = std::chrono::steady_clock;
 	const auto applicationBegin = profile ? Clock::now() : Clock::time_point{};
 	[self.rootView geaPollGamepad];
-	gea::framework::app::Application::frame(gea_embedded_now_ms());
+	// Resize and input-driven ticks may already have advanced the clock.
+	if (timestampMs >= self.lastFrameMs || (timestampMs < 0 && self.lastFrameMs >= 0))
+		self.lastFrameMs = timestampMs;
+	gea::framework::app::Application::frame(self.lastFrameMs);
 	if (profile) self.geaProfileApplicationMs = std::chrono::duration<double, std::milli>(Clock::now() - applicationBegin).count();
 	auto &tree = gea::embedded::ui::Tree::instance();
 	int root = tree.mountedRoot();
@@ -1462,7 +1538,7 @@ static void startStallWatchdog()
 	gea::embedded::ui::dispatchWindowLifecycleEvent(gea::framework::events::PointerEventType::WindowResize);
 	// Sync immediately on resize end too; the live-mode timer covers the
 	// drag, this handles the final snap.
-	[self tick];
+	if (self.framesInFlight < 2) [self tick];
 }
 
 - (void)walkAndLogSubviews:(NSView *)view indent:(NSString *)indent
