@@ -740,6 +740,22 @@ static void startStallWatchdog()
 	// window.json `vsync: false` drops the display-link cadence for the fast
 	// timer, so a renderer presenting with swap interval 0 runs uncapped.
 	const BOOL uncapped = self.vsyncDisabled;
+	// Observe the window clock during an uncapped Metal trace. This link
+	// never calls tick or gates a GPU submission.
+	const char *traceMode = std::getenv("GEA_METAL_FRAME_TRACE");
+	if (uncapped && traceMode) {
+		if (@available(macOS 14.0, *)) {
+			CADisplayLink *probe = [self.window displayLinkWithTarget:self selector:@selector(observeRefresh:)];
+			const float hz = self.window.screen.maximumFramesPerSecond;
+			if (hz > 0) probe.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+			[probe addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+			const int probeSeconds = std::strcmp(traceMode, "minute") == 0 ? 76 : 15;
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, probeSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+				[probe invalidate];
+				self.geaTraceLink = self.geaTraceTarget = 0;
+			});
+		}
+	}
 	if (!thermalrightTarget && !uncapped) {
 		if (@available(macOS 14.0, *)) {
 			if (self.frameDisplayLink) return;
@@ -799,6 +815,12 @@ static void startStallWatchdog()
 	const NSInteger maximumFPS = screen.maximumFramesPerSecond;
 	const float fps = maximumFPS > 0 ? static_cast<float>(maximumFPS) : 60.0f;
 	self.frameDisplayLink.preferredFrameRateRange = CAFrameRateRangeMake(fps, fps, fps);
+}
+
+- (void)observeRefresh:(CADisplayLink *)displayLink API_AVAILABLE(macos(14.0))
+{
+	self.geaTraceLink = displayLink.timestamp;
+	self.geaTraceTarget = displayLink.targetTimestamp;
 }
 
 - (void)displayLinkDidFire:(CADisplayLink *)displayLink
@@ -865,7 +887,7 @@ static void startStallWatchdog()
 
 - (void)tick
 {
-	self.geaTraceLink = self.geaTraceTarget = 0;
+	if (!self.vsyncDisabled) self.geaTraceLink = self.geaTraceTarget = 0;
 	[self tickAt:gea_embedded_now_ms()];
 }
 
