@@ -429,6 +429,9 @@ static void installStorageProviders()
 - (void)installNativeRootView:(NSView *)view;
 - (void)startFrameTimer;
 - (void)tick;
+- (void)tickAt:(int)timestampMs;
+@property(nonatomic) int lastFrameMs;
+@property(nonatomic) double geaTraceTick, geaTraceLink, geaTraceTarget;
 - (dispatch_block_t)geaBeginGPUFrame;
 - (void)updateDisplayLinkRate API_AVAILABLE(macos(14.0));
 @end
@@ -800,14 +803,20 @@ static void startStallWatchdog()
 
 - (void)displayLinkDidFire:(CADisplayLink *)displayLink
 {
+	self.geaTraceLink = displayLink.timestamp;
+	self.geaTraceTarget = displayLink.targetTimestamp;
+	// CADisplayLink timestamps use the Core Animation clock. Convert once
+	// to the same epoch as Gea timers, without sampling callback jitter.
+	static const double origin = CACurrentMediaTime() - gea_embedded_now_ms() / 1000.0;
+	const int frameMs = static_cast<int>(std::lround((displayLink.timestamp - origin) * 1000.0));
 	static const bool profile = std::getenv("GEA_NATIVE_FRAME_PROFILE") != nullptr;
 	if (!profile) {
-		[self tick];
+		[self tickAt:frameMs];
 		return;
 	}
 	using Clock = std::chrono::steady_clock;
 	const auto begin = Clock::now();
-	[self tick];
+	[self tickAt:frameMs];
 	const auto end = Clock::now();
 	static auto windowStart = begin;
 	static double totalMs = 0.0;
@@ -856,6 +865,13 @@ static void startStallWatchdog()
 
 - (void)tick
 {
+	self.geaTraceLink = self.geaTraceTarget = 0;
+	[self tickAt:gea_embedded_now_ms()];
+}
+
+- (void)tickAt:(int)timestampMs
+{
+	self.geaTraceTick = CACurrentMediaTime();
 	gLastTickAt.store(CFAbsoluteTimeGetCurrent());
 	gea::macos::background_test::checkApplication(NSApp);
 	// System shell hooks (no-ops without one): a shell asking this process to
@@ -878,7 +894,10 @@ static void startStallWatchdog()
 	using Clock = std::chrono::steady_clock;
 	const auto applicationBegin = profile ? Clock::now() : Clock::time_point{};
 	[self.rootView geaPollGamepad];
-	gea::framework::app::Application::frame(gea_embedded_now_ms());
+	// Resize and input-driven ticks may already have advanced the clock.
+	if (timestampMs >= self.lastFrameMs || (timestampMs < 0 && self.lastFrameMs >= 0))
+		self.lastFrameMs = timestampMs;
+	gea::framework::app::Application::frame(self.lastFrameMs);
 	if (profile) self.geaProfileApplicationMs = std::chrono::duration<double, std::milli>(Clock::now() - applicationBegin).count();
 	auto &tree = gea::embedded::ui::Tree::instance();
 	int root = tree.mountedRoot();
