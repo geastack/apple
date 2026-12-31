@@ -3,6 +3,7 @@
 #include "ios_renderer_internal.h"
 #include "canvas_view.h"
 #include "image_bridge.h"
+#include "ios_root_background.h"
 
 #include "ui/tree_internal.h"
 
@@ -133,9 +134,10 @@ void applyViewStyle(UIView *view, const gea::embedded::ui::Node &node,
 	view.hidden = node.style.display == 1 || node.style.opacity == 0 || w <= 0 || h <= 0;
 	view.alpha = static_cast<CGFloat>(node.style.opacity) / 255.0;
 
-	view.backgroundColor = node.style.has_bg ? rgb565ToUIColor(node.style.bg_color) : UIColor.clearColor;
+	const gea::ios::BackgroundPaint background = gea::ios::backgroundPaint(node);
+	view.backgroundColor = background.alpha > 0 ? rgb565ToUIColor(background.color, background.alpha) : UIColor.clearColor;
 	view.layer.borderWidth = static_cast<CGFloat>(std::max<int>(0, gea::embedded::ui::uniformBorderWidth(node.style))) * scale;
-	view.layer.borderColor = rgb565ToUIColor(node.style.border_color).CGColor;
+	view.layer.borderColor = rgb565ToUIColor(node.style.border_color, node.style.border_alpha).CGColor;
 	const int tl = std::max<int>(0, node.style.border_radius[0]);
 	const int tr = std::max<int>(0, node.style.border_radius[1]);
 	const int br = std::max<int>(0, node.style.border_radius[2]);

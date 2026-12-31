@@ -1,4 +1,5 @@
 #include "ios_renderer_internal.h"
+#include "ios_touch_claim.h"
 
 #include "ui/tree_internal.h"
 
@@ -260,7 +261,7 @@ void applyScrollProps(GeaNativeScrollContainer *scrollView,
 	const CGRect nextContentFrame = CGRectMake(0, 0, w, h);
 	if (!rectNearlyEqual(scrollView.contentView.frame, nextContentFrame)) scrollView.contentView.frame = nextContentFrame;
 	scrollView.hidden = node.style.display == 1 || node.style.opacity == 0;
-	scrollView.userInteractionEnabled = !scrollView.hidden;
+	scrollView.userInteractionEnabled = !scrollView.hidden && !gea::ios::ignoresTouches(nodeId);
 
 	const CGFloat maxOffset = std::max<CGFloat>(0, scrollView.contentSize.height - scrollView.bounds.size.height);
 	const CGFloat rawOffset = scrollView.contentOffset.y;

@@ -4,6 +4,7 @@
 // umbrella header only pulls it in when modules are off — import it directly.
 #import <CoreImage/CoreImage.h>
 
+#include "macos_extension_views.h"
 #include "macos_renderer.h"
 #include "ui/selector.h"
 #include "ui/control_commit.h"
@@ -800,6 +801,8 @@ static void geaEmitRootCancellation(const gea::embedded::ui::NodeHandle &owner,i
 	if (!root || !root.window) return YES;
 	const NSPoint p = [root convertPoint:event.locationInWindow fromView:nil];
 	NSView *hit = gea::macos::hitTestInRoot(root, p);
+	// The view of a host extension gets its presses itself.
+	if (gea::macos::isExtensionHit(root, hit)) return NO;
 	for (NSView *v = hit; v != nil; v = v.superview) {
 		// Native controls own their tracking loops and dispatch their own actions.
 		// Recognizing a root press as well steals drags, menu tracking and repeats.
@@ -1114,19 +1117,40 @@ static bool geaDispatchButtonKey(NSButton *button,NSEvent *native,bool up) {
 // overflowed went to whatever lay under it. Unclipped, the children are asked
 // too, topmost first, as they are drawn. A box with `pointer-events: none` (a
 // decorative overlay laid over a panel) is never the target, nor is anything
-// inside it: the press goes to what lies beneath, as in the browser.
+// inside it: the press goes to what lies beneath, as in the browser. A box asks
+// that for its children too, since a label or a field is an AppKit view that
+// knows nothing of it.
 @interface GeaBoxView : NSView
 @end
+
+static bool geaIgnoresPointers(NSView *view)
+{
+	NSNumber *bound = objc_getAssociatedObject(view, "gea.node_id");
+	if (!bound) return false;
+	gea::embedded::ui::Tree &tree = gea::embedded::ui::Tree::instance();
+	const int id = bound.intValue;
+	return id >= 0 && id < tree.nodeCount() && tree.node(id).computedStyle().pointer_events == 1;
+}
+
+// The point to hit test a child with (both in `parent`'s coordinates). `scale`
+// and `rotate` are on the child's layer (applyViewStyle), where AppKit's hit
+// test does not see them: undo them, so that the element takes the presses where
+// it is drawn. False when it is scaled to nothing.
+static bool geaPointBeforeTransform(NSView *parent, NSView *child, NSPoint &point)
+{
+	CALayer *layer = child.layer;
+	if (!layer || CATransform3DIsIdentity(layer.transform)) return true;
+	const CGAffineTransform drawn = CATransform3DGetAffineTransform(layer.transform);
+	if (std::fabs(drawn.a * drawn.d - drawn.b * drawn.c) < 1e-9) return false;
+	const CGPoint local = [layer convertPoint:point fromLayer:parent.layer];
+	point = NSMakePoint(NSMinX(child.frame) + local.x - NSMinX(layer.bounds), NSMinY(child.frame) + local.y - NSMinY(layer.bounds));
+	return true;
+}
 
 @implementation GeaBoxView
 - (NSView *)hitTest:(NSPoint)point
 {
-	NSNumber *bound = objc_getAssociatedObject(self, "gea.node_id");
-	if (bound) {
-		gea::embedded::ui::Tree &tree = gea::embedded::ui::Tree::instance();
-		const int id = bound.intValue;
-		if (id >= 0 && id < tree.nodeCount() && tree.node(id).computedStyle().pointer_events == 1) return nil;
-	}
+	if (geaIgnoresPointers(self)) return nil;
 	if (self.hidden || self.alphaValue <= 0) return nil;
 	const BOOL inside = NSPointInRect(point, self.frame);
 	if (!inside && self.layer.masksToBounds) return nil;
@@ -1135,7 +1159,9 @@ static bool geaDispatchButtonKey(NSButton *button,NSEvent *native,bool up) {
 	// AppKit's own hitTest asked the children only inside their parent's frame, so that press went underneath.
 	const NSPoint local = [self convertPoint:point fromView:self.superview];
 	for (NSView *child in self.subviews.reverseObjectEnumerator) {
-		if (NSView *hit = [child hitTest:local]) return hit;
+		NSPoint asked = local;
+		if (geaIgnoresPointers(child) || !geaPointBeforeTransform(self, child, asked)) continue;
+		if (NSView *hit = [child hitTest:asked]) return hit;
 	}
 	return inside ? self : nil;
 }
@@ -1207,7 +1233,7 @@ NSView *makeScrollView()
 	GeaFlippedClipView *clip = [[GeaFlippedClipView alloc] initWithFrame:NSZeroRect];
 	clip.drawsBackground = NO;
 	sv.contentView = clip;
-	NSView *content = [[NSView alloc] initWithFrame:NSZeroRect];
+	NSView *content = [[GeaBoxView alloc] initWithFrame:NSZeroRect];
 	[content setWantsLayer:YES];
 	sv.documentView = content;
 	return sv;
@@ -2857,7 +2883,16 @@ NSRect frameForNode(const gea::embedded::ui::Node &node, int parentAbsX, int par
 	const int w = node.layout.width;
 	const int h = node.layout.height;
 	const int relY = node.layout.y - parentAbsY;
-	return NSMakeRect(relX, static_cast<CGFloat>(parentHeight - relY - h), w, h);
+	// `translate` moves the view itself, not its layer: AppKit then finds and
+	// tracks a moved button, field or slider where it is drawn. Lengths are
+	// pixels, a percentage is per mille of the box; Y goes up in the view, down
+	// in CSS.
+	const auto &rare = gea::embedded::ui::rstyle(node.style);
+	const CGFloat moveX = static_cast<CGFloat>(gea::embedded::ui::composedTranslateX(rare)) +
+	    static_cast<CGFloat>(gea::embedded::ui::composedTranslateXPercent(rare)) / 1000.0 * w;
+	const CGFloat moveY = static_cast<CGFloat>(gea::embedded::ui::composedTranslateY(rare)) +
+	    static_cast<CGFloat>(gea::embedded::ui::composedTranslateYPercent(rare)) / 1000.0 * h;
+	return NSMakeRect(relX + moveX, static_cast<CGFloat>(parentHeight - relY - h) - moveY, w, h);
 }
 
 void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
@@ -2960,18 +2995,12 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 	// transform-origin (px, py) in layer-local coords instead, compose
 	// translate(px,py) · rotate · translate(−px,−py): bring the pivot to
 	// the anchor, rotate, then send it back.
-	// Translate and scale ride the same layer transform: the box keeps its
-	// place in the layout and is drawn moved and scaled about the same pivot.
-	// Lengths are pixels, a percent translate is per mille of the box, a scale
-	// is per mille; Y goes up in the view, down in CSS.
+	// Scale rides the same layer transform, about the same pivot, in per mille.
+	// Translate is in the view's frame (frameForNode).
 	const auto &transformStyle = gea::embedded::ui::rstyle(node.style);
-	const CGFloat moveX = static_cast<CGFloat>(gea::embedded::ui::composedTranslateX(transformStyle)) +
-	    static_cast<CGFloat>(gea::embedded::ui::composedTranslateXPercent(transformStyle)) / 1000.0 * w;
-	const CGFloat moveY = static_cast<CGFloat>(gea::embedded::ui::composedTranslateY(transformStyle)) +
-	    static_cast<CGFloat>(gea::embedded::ui::composedTranslateYPercent(transformStyle)) / 1000.0 * h;
 	const CGFloat scaleX = static_cast<CGFloat>(transformStyle.transform_scale_x) / 1000.0 * (static_cast<CGFloat>(transformStyle.scale_x) / 1000.0);
 	const CGFloat scaleY = static_cast<CGFloat>(transformStyle.transform_scale_y) / 1000.0 * (static_cast<CGFloat>(transformStyle.scale_y) / 1000.0);
-	if (transformStyle.transform_rotate != 0 || moveX != 0 || moveY != 0 || scaleX != 1 || scaleY != 1) {
+	if (transformStyle.transform_rotate != 0 || scaleX != 1 || scaleY != 1) {
 		const CGFloat degrees = static_cast<CGFloat>(transformStyle.transform_rotate) / 10.0;
 		const CGFloat radians = -degrees * (M_PI / 180.0);
 		// transform_origin is stored per-mille (0..1000) of the layer's
@@ -2982,7 +3011,7 @@ void applyViewStyle(NSView *view, const gea::embedded::ui::Node &node,
 		const CGFloat cssPivotY = static_cast<CGFloat>(transformStyle.transform_origin_y) / 1000.0 * h;
 		const CGFloat py = h - cssPivotY;
 		CATransform3D t = CATransform3DIdentity;
-		t = CATransform3DTranslate(t, px + moveX, py - moveY, 0);
+		t = CATransform3DTranslate(t, px, py, 0);
 		t = CATransform3DRotate(t, radians, 0, 0, 1);
 		t = CATransform3DScale(t, scaleX, scaleY, 1);
 		t = CATransform3DTranslate(t, -px, -py, 0);
@@ -4307,6 +4336,9 @@ const char *wheelPhaseName(NSEventPhase phase)
 // latching, every later event of that gesture (and its momentum tail) targets
 // it even after the content scrolled a different row under the pointer.
 gea::framework::events::EventTarget g_wheelLatch;
+// The gesture began over the view of a host extension: all of it goes there,
+// also once an element is under the pointer.
+bool g_wheelLeftToExtension = false;
 }  // namespace
 
 bool dispatchWheelEvent(NSEvent *event, NSWindow *window, CGPoint locationInWindow)
@@ -4316,6 +4348,12 @@ bool dispatchWheelEvent(NSEvent *event, NSWindow *window, CGPoint locationInWind
 	auto &tree = gea::embedded::ui::Tree::instance();
 	// No `wheel` listener anywhere: AppKit's own scrolling, untouched.
 	if (!event || event.type != NSEventTypeScrollWheel || !tree.hasListenersForType("wheel")) return false;
+	const NSEventPhase phase = event.phase;
+	const NSEventPhase momentum = event.momentumPhase;
+	const bool begins = (phase & (NSEventPhaseMayBegin | NSEventPhaseBegan)) != 0;
+	const bool inGesture = phase != NSEventPhaseNone || momentum != NSEventPhaseNone;
+	if (begins || !inGesture) g_wheelLeftToExtension = false;
+	else if (g_wheelLeftToExtension) return false;
 	NSView *content = window.contentView;
 	if (!content) return false;
 	NSView *frame = content.superview;
@@ -4328,16 +4366,22 @@ bool dispatchWheelEvent(NSEvent *event, NSWindow *window, CGPoint locationInWind
 		if ((bridge = objc_getAssociatedObject(v, "gea.root_click_bridge"))) { root = v; break; }
 	}
 	if (!root) return false;
+	if (isExtensionHit(root, hit)) {
+		// Of a gesture that began in the interface, the rest stays there.
+		if (begins || !inGesture || !g_wheelLatch.valid()) {
+			g_wheelLeftToExtension = inGesture;
+			g_wheelLatch = gea::framework::events::EventTarget(-1);
+			return false;
+		}
+	}
 	const NSPoint inRoot = [root convertPoint:locationInWindow fromView:nil];
 	const int x = static_cast<int>(std::lround(inRoot.x)) + bridge.originX;
 	const int y = static_cast<int>(std::lround(root.bounds.size.height - inRoot.y)) + bridge.originY;
 
-	const NSEventPhase phase = event.phase;
-	const NSEventPhase momentum = event.momentumPhase;
 	int target = nodeIdForView(hit);
-	if (phase & (NSEventPhaseMayBegin | NSEventPhaseBegan)) {
+	if (begins) {
 		g_wheelLatch = gea::framework::events::EventTarget(target);
-	} else if ((phase != NSEventPhaseNone || momentum != NSEventPhaseNone) && g_wheelLatch.valid()) {
+	} else if (inGesture && g_wheelLatch.valid()) {
 		target = g_wheelLatch.id();
 	}
 	if (target < 0 || target >= tree.nodeCount()) return false;
@@ -4427,7 +4471,8 @@ void ensureRootClickBridge(NSView *parentForRoot, int originX, int originY)
 		if (phase & NSEventPhaseBegan) {
 			heldBegan = nil;
 			if (prevented) return nil;
-			if (!gea::embedded::ui::Tree::instance().hasListenersForType("wheel")) return event;
+			// Nothing here can prevent it: no listener, or it is an extension's.
+			if (g_wheelLeftToExtension || !gea::embedded::ui::Tree::instance().hasListenersForType("wheel")) return event;
 			heldBegan = event;
 			return nil;
 		}
