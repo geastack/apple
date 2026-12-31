@@ -67,6 +67,11 @@
 #include "audio_stream.h"
 
 #include "apple_audio_testing.h"
+#include "gea_platform_pcm.h"
+#if !TARGET_OS_WATCH
+#import <AudioToolbox/AudioToolbox.h>
+__asm__(".linker_option \"-framework\", \"AudioToolbox\"");
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1441,6 +1446,144 @@ std::uint64_t AudioSystem::playPcmStream(PcmStreamMixer::Pull pull, int channels
 
 void AudioSystem::stopPcmStream(std::uint64_t stream) { Engine::instance().stopPcmStream(stream); }
 bool AudioSystem::pcmStreamSettled(std::uint64_t stream) { return Engine::instance().pcmStreamSettled(stream); }
+
+bool StereoDynamics::configure(double rate, double thresholdDb, double kneeDb, double ratio,
+                               double attackSeconds, double releaseSeconds)
+{
+	if (!(rate > 0) || !(ratio >= 1) || !(kneeDb >= 0) || !std::isfinite(thresholdDb) ||
+	    !std::isfinite(kneeDb) || !(attackSeconds >= 0) || !(releaseSeconds >= 0)) return false;
+	threshold = thresholdDb;
+	knee = kneeDb;
+	slope = 1 / ratio - 1;
+	attack = attackSeconds > 0 ? std::exp(-1 / (rate * attackSeconds)) : 0;
+	release = releaseSeconds > 0 ? std::exp(-1 / (rate * releaseSeconds)) : 0;
+	gain = 1;
+	return true;
+}
+
+void StereoDynamics::process(float &left, float &right)
+{
+	if (!slope) return;
+	const double peak = std::max(std::abs(left), std::abs(right));
+	const double over = 20 * std::log10(std::max(peak, 1.e-12)) - threshold;
+	double reduction = 0;
+	if (over > knee / 2) reduction = slope * over;
+	else if (over > -knee / 2 && knee > 0) {
+		const double x = over + knee / 2;
+		reduction = slope * x * x / (2 * knee);
+	}
+	const double target = std::pow(10., reduction * .05);
+	gain = target + (gain - target) * (target < gain ? attack : release);
+	left *= gain;
+	right *= gain;
+}
+
+std::string resourceDirectory()
+{
+	const char *path = NSBundle.mainBundle.resourcePath.fileSystemRepresentation;
+	return path ? path : "";
+}
+
+#if !TARGET_OS_WATCH
+static bool readPcm(ExtAudioFileRef file, DecodedPcm &out)
+{
+	AudioStreamBasicDescription source{};
+	UInt32 size = sizeof(source);
+	if (ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &size, &source) ||
+	    !source.mChannelsPerFrame || !(source.mSampleRate > 0)) return false;
+	const auto channels = std::min<UInt32>(2, source.mChannelsPerFrame);
+	AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:source.mSampleRate channels:channels];
+	if (!format || ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat,
+	                                      sizeof(source), format.streamDescription)) return false;
+	AVAudioPCMBuffer *block = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:4096];
+	if (!block) return false;
+	DecodedPcm pcm;
+	pcm.rate = source.mSampleRate;
+	for (;;) {
+		UInt32 count = block.frameCapacity;
+		block.frameLength = count;
+		if (ExtAudioFileRead(file, &count, block.mutableAudioBufferList)) return false;
+		if (!count) break;
+		if (pcm.planes[0].size() + count > INT32_MAX) return false;
+		for (UInt32 ch = 0; ch < channels; ++ch) {
+			const auto *samples = block.floatChannelData[ch];
+			pcm.planes[ch].insert(pcm.planes[ch].end(), samples, samples + count);
+		}
+	}
+	if (pcm.planes[0].empty()) return false;
+	out = std::move(pcm);
+	return true;
+}
+
+#endif
+
+bool decodePcmFile(const std::string &path, DecodedPcm &out)
+{
+	@autoreleasepool {
+		NSString *name = [NSString stringWithUTF8String:path.c_str()];
+		if (!name) return false;
+		AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:name]
+		                                         commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:nullptr];
+		if (!file || file.length <= 0 || file.length > INT32_MAX) return false;
+		AVAudioPCMBuffer *block = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:4096];
+		if (!block) return false;
+		DecodedPcm pcm;
+		pcm.rate = file.processingFormat.sampleRate;
+		while (file.framePosition < file.length) {
+			if (![file readIntoBuffer:block error:nullptr] || !block.frameLength) return false;
+			for (unsigned ch = 0; ch < std::min(2u, file.processingFormat.channelCount); ++ch) {
+				const auto *samples = block.floatChannelData[ch];
+				pcm.planes[ch].insert(pcm.planes[ch].end(), samples, samples + block.frameLength);
+			}
+		}
+		out = std::move(pcm);
+		return true;
+	}
+}
+
+bool decodePcm(const unsigned char *bytes, std::size_t length, DecodedPcm &out)
+{
+	if (!bytes || !length) return false;
+#if TARGET_OS_WATCH
+	// watchOS exposes AVAudioFile but no AudioFileOpenWithCallbacks.
+	@autoreleasepool {
+		NSURL *url = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+		NSData *data = [NSData dataWithBytesNoCopy:const_cast<unsigned char *>(bytes) length:length freeWhenDone:NO];
+		if (![data writeToURL:url options:NSDataWritingWithoutOverwriting error:nullptr]) return false;
+		@try {
+			return decodePcmFile(url.fileSystemRepresentation, out);
+		} @finally {
+			[NSFileManager.defaultManager removeItemAtURL:url error:nullptr];
+		}
+	}
+#else
+	if (length > INT64_MAX) return false;
+	struct Input { const unsigned char *data; SInt64 size; } input{bytes, static_cast<SInt64>(length)};
+	auto read = [](void *ctx, SInt64 pos, UInt32 requested, void *dest, UInt32 *used) -> OSStatus {
+		const auto &in = *static_cast<Input *>(ctx);
+		*used = 0;
+		if (pos < 0) return kAudioFilePositionError;
+		if (pos < in.size) {
+			*used = static_cast<UInt32>(std::min<SInt64>(in.size - pos, requested));
+			std::memcpy(dest, in.data + pos, *used);
+		}
+		return noErr;
+	};
+	auto size = [](void *ctx) { return static_cast<Input *>(ctx)->size; };
+	@autoreleasepool {
+		AudioFileID id = nullptr;
+		if (AudioFileOpenWithCallbacks(&input, read, nullptr, size, nullptr, 0, &id)) return false;
+		ExtAudioFileRef file = nullptr;
+		bool ok = false;
+		if (ExtAudioFileWrapAudioFileID(id, false, &file) == noErr) {
+			ok = readPcm(file, out);
+			ExtAudioFileDispose(file);
+		}
+		AudioFileClose(id);
+		return ok;
+	}
+#endif
+}
 
 namespace testing {
 

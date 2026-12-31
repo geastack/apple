@@ -5,9 +5,9 @@
   "private": true,
   "description": "Native Apple build targets (macOS AppKit, iOS) for geastack apps.",
   "dependencies": {
-    "@geastack/compiler": "^1.0.103",
-    "@geastack/core": "^0.1.99",
-    "@geastack/geatsc-plugin-gea": "^0.1.46"
+    "@geastack/compiler": "1.0.107",
+    "@geastack/core": "0.1.105",
+    "@geastack/geatsc-plugin-gea": "0.1.48"
   },
   "scripts": {
     "ci:build": "npm --prefix packages/geastack-apple run build && npm --prefix packages/geatsc-plugin-apple-native run build && npm --prefix packages/geajs-apple-swiftui run build",

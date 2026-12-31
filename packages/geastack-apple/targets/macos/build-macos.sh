@@ -175,6 +175,7 @@ GEA_ENGINE="$GEA_ENGINE_DIR"
 # reaches it, and the include roots come back empty -- every framework header
 # (app.h, display.h, pixel.h) then goes missing at the first compile.
 export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
+export GEA_PLATFORM_PCM=1
 # Shared component CSS (and the @font-face files it references). This was one
 # `lib/gea-embedded/components` tree before the split; each package that ships
 # components now carries its own, so both have to be named or the bundle
@@ -843,6 +844,7 @@ fi
 
 INCLUDES=(
   -I"$ROOT_DIR/targets/macos/include"
+  -I"$ROOT_DIR/targets/shared"
   -I"$GENERATED_DIR"
 )
 # Framework include roots from the shared manifest (gea_sources.sh).
@@ -1058,7 +1060,11 @@ elif [[ -f "$GENERATED_FONT_CPP" ]]; then
   node "$ROOT_DIR/targets/macos/runtime-glyphs.mjs" --out "$GENERATED_DIR/gea_runtime_glyphs_generated.cpp" "$GENERATED_FONT_CPP"
   CXX_SOURCES+=("$GENERATED_DIR/gea_runtime_glyphs_generated.cpp")
 fi
-[[ -f "$GENERATED_ASSETS_CPP" ]] && CXX_SOURCES+=("$GENERATED_ASSETS_CPP")
+if [[ -f "$GENERATED_ASSETS_CPP" ]]; then
+  CXX_SOURCES+=("$GENERATED_ASSETS_CPP")
+elif [[ -n "$THREE_METAL_DIR" ]]; then
+  CXX_SOURCES+=("$ROOT_DIR/targets/macos/main/empty_assets.cpp")
+fi
 
 MM_SOURCES=(
   # gea::platform::audio — the AVAudioEngine backend, shared verbatim with iOS.
@@ -1085,6 +1091,9 @@ MM_SOURCES=(
 # older @geastack/host without it keeps the header's unsupported driver.
 if [[ -f "$GEA_HOST_DIR/host/local_notifications_apple.mm" ]]; then
   MM_SOURCES+=("$GEA_HOST_DIR/host/local_notifications_apple.mm")
+fi
+if [[ -n "$THREE_METAL_DIR" ]]; then
+  MM_SOURCES+=("$ROOT_DIR/targets/macos/main/metal.mm")
 fi
 # Fail rather than silently linking weak transport fallbacks from an older core.
 FRAMEWORK_OBJCXX_SOURCES="$(gea_fw_objcxx_sources)" || exit 1
