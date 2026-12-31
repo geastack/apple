@@ -375,6 +375,7 @@ const uiTestProductRef = hasUiTests
   ? `${uiTestProductId} /* GeaIosRubberBandUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GeaIosRubberBandUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };`
   : ''
 const includePaths = [
+  path.join(iosDir, '../shared'),
   path.join(iosDir, 'main'),
   generatedDir,
   path.join(appRoot, tvos ? 'tvos' : 'ios'),

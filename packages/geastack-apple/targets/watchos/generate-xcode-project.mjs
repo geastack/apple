@@ -246,6 +246,7 @@ if (hasUiTests) {
 }
 
 const includePaths = [
+  path.join(watchDir, '../shared'),
   path.join(watchDir, 'main'),
   iosMainDir,
   generatedDir,

@@ -63,6 +63,7 @@ GEA_ELEMENTS_DIR="${GEA_ELEMENTS_DIR:-$GEA_CORE/../elements}"
 # variable never reaches it and it reports "<name> unset" while the include
 # roots come back empty.
 export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR
+export GEA_PLATFORM_PCM=1
 # This script IS @geastack/apple, so the generator must bind against this
 # working copy rather than whatever installed copy it would resolve from the app.
 export GEA_APPLE_ROOT="$ROOT_DIR"

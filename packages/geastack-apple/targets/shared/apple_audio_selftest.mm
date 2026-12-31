@@ -12,6 +12,8 @@
 #include "audio.h"
 
 #include "apple_audio_testing.h"
+#include "gea_platform_pcm.h"
+#include <fstream>
 
 #include <cmath>
 #include <cstdarg>
@@ -665,6 +667,25 @@ int main(int argc, char **argv)
 		mutator.join();
 		check(created.load() > 0 && loudest > 0.0, "no crash, and audio kept flowing",
 		      format("%d oscillators, loudest block rms %.5f", created.load(), loudest).c_str());
+	}
+
+	{
+		audio::StereoDynamics dynamics;
+		float left = 1, right = -.5f;
+		check(!dynamics.configure(44100, -12, 0, 0, 0, 0) && dynamics.configure(44100, -12, 0, 2, 0, 0),
+		      "dynamics validates ratio", "");
+		dynamics.process(left, right);
+		check(std::abs(left - .501187f) < .00001f && right == -.5f * left, "linked stereo gain reduction", "");
+		auto path = writeTestWav(440, 0.1, 44100);
+		std::ifstream file(path, std::ios::binary);
+		std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(file)), {});
+		audio::DecodedPcm disk, memory;
+		check(audio::decodePcmFile(path, disk) && audio::decodePcm(bytes.data(), bytes.size(), memory) &&
+		      memory.rate == 44100 && memory.planes[0].size() == 4410 && memory.planes[1].empty() &&
+		      memory.planes[0] == disk.planes[0], "PCM decode from file and bytes agrees", "");
+		check(!audio::decodePcm(bytes.data(), 3, memory), "PCM decode rejects invalid bytes", "");
+		std::remove(path.c_str());
+
 	}
 
 	audio::testing::endOfflineRendering();
