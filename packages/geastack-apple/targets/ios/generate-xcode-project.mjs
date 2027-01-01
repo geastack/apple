@@ -44,6 +44,7 @@ if (!appId || !appName || !bundleId || !generatedDir || !projectPath) {
 const iosDir = scriptDir  // apple/targets/ios — this script's own directory, not the apps repo
 // The framework packages are wherever build-ios.sh resolved them (the app's
 // hoisted node_modules, or a linked checkout); it exports the roots it found.
+import { webGPUProvider } from '../shared/webgpu/provider.mjs'
 const geaCore = process.env.GEA_CORE || ''
 if (!geaCore) fail('GEA_CORE is not set: run this generator through build-ios.sh, which resolves @geastack/core for it.')
 const plistOut = path.join(projectPath, 'Info.plist')
@@ -55,6 +56,7 @@ try {
 }
 // `apps inspect` reports an absolute directory; there is nothing to join it to.
 const appRoot = appMeta.root
+const webGPU = webGPUProvider(geaCore, generatedDir)
 const appIconAssetsDir = path.join(generatedDir, 'Assets.xcassets')
 
 // Omit the app-icon asset catalog when GEA_IOS_SKIP_APP_ICON=1. actool refuses to
@@ -251,6 +253,7 @@ const sources = [
   ...(process.env.GEA_FW_OBJCXX_SOURCES || '').split('\n').filter(Boolean).map((f) => source(f, 'sourcecode.cpp.objcpp')),
   // gea_app_entry.cpp provides Application::init/frame, which calls the one
   // __gea_top_level geatsc emitted (deliberately not in the manifest).
+  ...webGPU.sources.map(file => source(file)),
   source(path.join(geaCore, 'gea_app_entry.cpp')),
   ...generatedProgramSources,
   appleNativeBridgeSource,
@@ -297,7 +300,7 @@ const frameworks = [
   'MetalKit.framework',
   'Foundation.framework',
 ]
-for (const name of [...(appNativeLink.frameworks || []), ...nativePackages.frameworks]) {
+for (const name of [...(appNativeLink.frameworks || []), ...webGPU.frameworks, ...nativePackages.frameworks]) {
   if (!frameworks.includes(`${name}.framework`)) frameworks.push(`${name}.framework`)
 }
 
@@ -375,6 +378,7 @@ const uiTestProductRef = hasUiTests
   ? `${uiTestProductId} /* GeaIosRubberBandUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GeaIosRubberBandUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };`
   : ''
 const includePaths = [
+  ...webGPU.includeDirs,
   path.join(iosDir, '../shared'),
   path.join(iosDir, 'main'),
   generatedDir,
@@ -431,7 +435,7 @@ function buildSettings(configuration) {
 				${tvos ? 'TVOS_DEPLOYMENT_TARGET = 17.0;' : 'IPHONEOS_DEPLOYMENT_TARGET = 16.0;'}
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				ONLY_ACTIVE_ARCH = ${configuration === 'Debug' ? 'YES' : 'NO'};
-				OTHER_LDFLAGS = (${['$(inherited)', '-Wl,-no_deduplicate', ...(appNativeLink.nativeLibraries || []), ...nativePackages.libraries, ...[...(appNativeLink.nativeSystemLibraries || []), ...nativePackages.systemLibraries].map((name) => `-l${name}`)].map(q).join(', ')});
+				OTHER_LDFLAGS = (${['$(inherited)', '-Wl,-no_deduplicate', ...(appNativeLink.nativeLibraries || []), ...webGPU.libraries, ...nativePackages.libraries, ...[...(appNativeLink.nativeSystemLibraries || []), ...nativePackages.systemLibraries].map((name) => `-l${name}`)].map(q).join(', ')});
 				PRODUCT_BUNDLE_IDENTIFIER = ${q(bundleId)};
 				PRODUCT_NAME = ${q(appName)};
 				SDKROOT = ${tvos ? 'appletvos' : 'iphoneos'};
