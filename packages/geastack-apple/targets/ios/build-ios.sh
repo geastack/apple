@@ -216,6 +216,7 @@ generate_app() {
   if [[ -f "$native_plugin" ]]; then
     args+=(--extra-geatsc-plugin "$native_plugin")
   fi
+  [[ ! -f "$GEA_CORE/scripts/webgpu.mts" ]] || args+=(--extra-geatsc-plugin "$GEA_CORE/scripts/webgpu.mts")
   node "$GEA_CORE/scripts/build-gea-vite-geatsc.mjs" "${args[@]}"
 }
 

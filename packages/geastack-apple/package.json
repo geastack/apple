@@ -1,6 +1,6 @@
 {
   "name": "@geastack/apple",
-  "version": "0.2.53",
+  "version": "0.2.54",
   "description": "Generated Apple SDK bindings plus the macOS, iOS, tvOS and watchOS native build targets for Gea apps.",
   "license": "Apache-2.0",
   "repository": {
@@ -116,12 +116,12 @@
   },
   "dependencies": {
     "@geastack/compiler": "1.0.107",
-    "@geastack/core": "0.1.105",
+    "@geastack/core": "0.1.106",
     "@geastack/elements": "0.1.11",
-    "@geastack/engine": "0.1.72",
+    "@geastack/engine": "0.1.73",
     "@geastack/geatsc-plugin-apple-native": "0.1.5",
     "@geastack/geatsc-plugin-gea": "0.1.48",
-    "@geastack/host": "0.1.47"
+    "@geastack/host": "0.1.48"
   },
   "scripts": {
     "prepublishOnly": "npm run build",

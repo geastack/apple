@@ -6,7 +6,7 @@
   "description": "Native Apple build targets (macOS AppKit, iOS) for geastack apps.",
   "dependencies": {
     "@geastack/compiler": "1.0.107",
-    "@geastack/core": "0.1.105",
+    "@geastack/core": "0.1.106",
     "@geastack/geatsc-plugin-gea": "0.1.48"
   },
   "scripts": {

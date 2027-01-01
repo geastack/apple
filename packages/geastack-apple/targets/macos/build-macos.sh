@@ -569,6 +569,7 @@ generate_app() {
     macos_run_tracked_child node "$metalBuilder" --out "$THREE_METAL_DIR" "$ROOT_DIR/targets/macos/include" || return 1
   fi
   local extraArgs=()
+  [[ ! -f "$GEA_CORE/scripts/webgpu.mts" ]] || extraArgs+=(--extra-geatsc-plugin "$GEA_CORE/scripts/webgpu.mts")
   local buildConfig="$outDir/gea-build-config.json"
   mkdir -p "$outDir"
   local debugConfigArgs=()
@@ -1016,6 +1017,15 @@ CXX_SOURCES=(
 # gea::platform::* / service impls are esp32/web-only) so the curated set links.
 while IFS= read -r __cxxsrc; do CXX_SOURCES+=("$__cxxsrc"); done < <(gea_fw_cxx_sources | grep -vE "/(host/camera|runtime|services/[a-z_]+)\.cpp$")
 
+WEBGPU_LIB=""
+if [[ -f "$GENERATED_DIR/gea/webgpu/enabled" ]]; then
+  WEBGPU_DIR="$ROOT_DIR/targets/shared/webgpu"
+  WEBGPU_SDK="${GEA_WEBGPU_DIR:-$WEBGPU_DIR/vendor/wgpu-native}"
+  WEBGPU_LIB="$WEBGPU_SDK/lib/libwgpu_native.a"
+  [[ -f "$WEBGPU_LIB" ]] || { echo "Missing $WEBGPU_LIB. Set GEA_WEBGPU_DIR." >&2; exit 1; }
+  INCLUDES+=("-I$WEBGPU_DIR" "-I$WEBGPU_SDK/include")
+  CXX_SOURCES+=("$GEA_CORE/runtime/webgpu/webgpu_host.cpp")
+fi
 GENERATED_OBJCXX_SOURCES=()
 # gea_app_entry.cpp provides Application::init/frame,
 # which calls the one __gea_top_level emitted by geatsc. In apple-native mode
@@ -1998,6 +2008,10 @@ fi
 APP_LINK_JSON="$(node "$GEA_CLI" apps inspect "$APP_ID" --json)"
 APP_LINK_RECORD="$(node -e 'const a=JSON.parse(process.argv[1]);const c=a.nativeLink?.macos;if(!c)throw Error("CLI lacks validated macos nativeLink");process.stdout.write(JSON.stringify(c))' "$APP_LINK_JSON")"
 APP_NATIVE_LIBRARIES=()
+if [[ -n "$WEBGPU_LIB" ]]; then
+  APP_NATIVE_LIBRARIES+=("$WEBGPU_LIB")
+  LINK_FRAMEWORKS+=(-framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation)
+fi
 if [[ -n "$THREE_METAL_DIR" ]]; then
   APP_NATIVE_LIBRARIES+=("$THREE_METAL_DIR/libgea-metal.a")
   LINK_FRAMEWORKS+=(-framework Metal -framework QuartzCore)
