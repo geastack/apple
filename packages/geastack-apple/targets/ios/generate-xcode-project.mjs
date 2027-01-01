@@ -56,7 +56,6 @@ try {
 }
 // `apps inspect` reports an absolute directory; there is nothing to join it to.
 const appRoot = appMeta.root
-const webGPU = webGPUProvider(geaCore, generatedDir)
 const appIconAssetsDir = path.join(generatedDir, 'Assets.xcassets')
 
 // Omit the app-icon asset catalog when GEA_IOS_SKIP_APP_ICON=1. actool refuses to
@@ -195,6 +194,9 @@ const rendererSources = [
 // and include directories (validated by the CLI's nativeLink), and
 // resource directories staged into the app bundle (nativeResources).
 const uikitTarget = tvos ? 'tvos' : 'ios'
+const simulator = (opt('--destination') || 'simulator') === 'simulator'
+const sdk = tvos ? (simulator ? 'appletvsimulator' : 'appletvos') : (simulator ? 'iphonesimulator' : 'iphoneos')
+const webGPU = webGPUProvider(geaCore, generatedDir, sdk)
 const appNativeLink = appMeta.nativeLink?.[uikitTarget] || {}
 // Native code the packages the program uses declare in their own gea-native.json
 // (native-packages.mjs): their sources, frameworks, libraries and defines, and
@@ -205,7 +207,7 @@ try {
     appRoot,
     moduleGraphPath: path.join(generatedDir, 'module-graph', 'gea-module-graph.json'),
     target: uikitTarget,
-    simulator: (opt('--destination') || 'simulator') === 'simulator',
+    simulator,
   })
 } catch (error) {
   fail(`native packages: ${error.message}`)
